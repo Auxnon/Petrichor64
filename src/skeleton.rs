@@ -695,6 +695,13 @@ pub struct Rig {
     /// Engine time in seconds, published by the main loop each frame so the Lua
     /// thread and the renderer sample clips against the same clock.
     clock: AtomicU64,
+    /// The cart's bundled `.chunk` files, for `chnk('name')`. Here because
+    /// this is what an instance already shares with its Lua threads.
+    pub chunks: crate::chnk::Bank,
+    /// The cart's saved slots, for `pull` (`stow.rs`).
+    pub saves: crate::stow::Saves,
+    /// The web worker's copy of main's textures, for `tex('name')`.
+    pub textures: crate::texture::Mirror,
 }
 
 impl Rig {

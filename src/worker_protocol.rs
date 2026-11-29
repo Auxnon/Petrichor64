@@ -60,6 +60,11 @@ pub enum HostToVm {
     },
     /// Skeletons main has loaded since the last batch, for `ent:bone` in the VM.
     Skeletons(Vec<(String, crate::skeleton::Skeleton)>),
+    /// Every texture main holds (name, width, height, RGBA), for `tex('name')`
+    /// in the VM, which can't wait on main for one.
+    Textures(Vec<(String, u32, u32, serde_bytes::ByteBuf)>),
+    /// The cart's bundled `.chunk` files (stem, bytes), for `chnk('name')`.
+    Chunks(Vec<(String, serde_bytes::ByteBuf)>),
     /// Viewport resized.
     Resize(u32, u32),
     /// A file/app was dropped or requested for load-in-place.
@@ -93,6 +98,15 @@ pub enum VmToHost {
     /// Upload/replace a named texture's pixels (RGBA8, row-major).
     SetImg {
         name: String,
+        w: u32,
+        h: u32,
+        px: Vec<u8>,
+    },
+    /// Replace a `w` x `h` box of an existing texture, at `x`, `y` of it.
+    SetImgPart {
+        name: String,
+        x: u32,
+        y: u32,
         w: u32,
         h: u32,
         px: Vec<u8>,
@@ -167,7 +181,7 @@ pub enum VmToHost {
         name: String,
         index: u32,
     },
-    /// A `tileset(...)` definition; main meshes its members on the dual grid.
+    /// A `tset(...)` definition; main meshes its members on the dual grid.
     Tileset(crate::tileset::TilesetDef),
     /// A runtime/async error to surface in the engine console.
     Error(String),

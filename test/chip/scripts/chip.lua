@@ -6,7 +6,7 @@ rotat = tau / 4
 function main()
     -- mod("")
     local s = 4
-    plaid = nimg(s, s)
+    plaid = img(s, s)
     for i = 1, s do
         for j = 1, s do
             if (i + j) % 2 == 0 then

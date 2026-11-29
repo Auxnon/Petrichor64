@@ -30,7 +30,7 @@ works out which of its buttons the pointer is over.
 | `u`, `v`, `tw`, `th` | the texel within it, and the texture's size |
 | `color` | that texel's colour, `rrggbbaa` |
 
-Paint the texel by editing the texture with `gimg` / `tex`; the change shows on
+Paint the texel by editing the texture with `tex`; the change shows on
 every mesh using it.
 
 Pass the result to [app.mesh](#mesh) for the thing's triangles, or
@@ -41,8 +41,8 @@ Only exists inside an overlay.
 ```lua
 local h = app.pick()
 if h ~= nil and h.tex ~= nil then
-	local im = gimg(h.tex)
+	local im = tex(h.tex)
 	im:pixel(h.u, h.v, "f00")
-	tex(h.tex, im)
+	tex(im)
 end
 ```

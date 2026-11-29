@@ -284,6 +284,24 @@ fn dispatch(worker: &mut WorkerVm, msg: HostToVm) -> (Vec<VmToHost>, Vec<u8>) {
             });
             None
         }
+        HostToVm::Textures(list) => {
+            WORKER_RIG.with(|r| {
+                for (name, w, h, px) in list {
+                    r.textures.load(&name, w, h, px.into_vec());
+                }
+                r.textures.enable();
+            });
+            None
+        }
+        HostToVm::Chunks(list) => {
+            WORKER_RIG.with(|r| {
+                for (name, bytes) in list {
+                    // main decoded these same bytes already
+                    let _ = r.chunks.load(&name, &bytes);
+                }
+            });
+            None
+        }
         HostToVm::Load { name, content } => {
             let (tx, rx) = sync_channel::<LuaResponse>(1);
             _load_rx = Some(rx);
@@ -398,6 +416,34 @@ fn dispatch(worker: &mut WorkerVm, msg: HostToVm) -> (Vec<VmToHost>, Vec<u8>) {
                     // v = ivec4(meta/rot, x, y, z) — see set_tile in command.rs.
                     world_layer.set_tile(world_instance, &name, v.x as u8, v.y, v.z, v.w);
                 }
+            }
+            TileCommand::Fill(batch) => {
+                for name in &batch.names {
+                    if name.is_empty() || world_instance.get_model_index(name).is_some() {
+                        continue;
+                    }
+                    if let Some(index) = world_instance.ensure_tex(name) {
+                        out.push(VmToHost::MapTex {
+                            name: name.clone(),
+                            index,
+                        });
+                    }
+                }
+                world_layer.set_tiles(world_instance, &batch);
+            }
+            TileCommand::Place(chnk, at) => {
+                for name in &chnk.names {
+                    if world_instance.get_model_index(name).is_some() {
+                        continue;
+                    }
+                    if let Some(index) = world_instance.ensure_tex(name) {
+                        out.push(VmToHost::MapTex {
+                            name: name.clone(),
+                            index,
+                        });
+                    }
+                }
+                world_layer.place(world_instance, &chnk, at);
             }
             TileCommand::Clear() | TileCommand::Destroy() => {
                 world_layer.destroy_it_all();

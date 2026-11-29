@@ -77,7 +77,7 @@ fn help() -> String {
     s
 }
 
-/// `Codex 3.0.0 "Artichoke"`
+/// `Codex 4.0.0 "Asparagus"`
 fn codex_name() -> String {
     crate::asset::get_codex_version_string()
         .trim_start_matches('-')

@@ -8,7 +8,7 @@ fill(0, 0, .2)
 gui()
 function main()
     log('main runs once everything has loaded')
-    im = gimg("example")
+    im = tex("example")
     song { 440., 261.63, 440., 261.63 }
 end
 

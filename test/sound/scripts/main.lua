@@ -37,10 +37,10 @@ function main()
 	pps[1].pp.y = 0.
 	pps[1].pp.z = -0.9
 
-	local poof = gimg("poofy")
+	local poof = tex("poofy")
 
 	for i = 1, 12 do
-		img(poof, rnd(), rnd() / 3.)
+		blit(poof, rnd(), rnd() / 3.)
 		--     spawn("poofy", rnd(-12., 12.), 18, rnd(1., 8.))
 	end
 

@@ -130,6 +130,8 @@ log="0.4.28"
 env_logger = "0.11.8"
 lazy_static="1.5.0"
 parking_lot ="0.12.4"
+# zlib for `.chunk` files and saves. Pure Rust, and already in the tree via png.
+miniz_oxide = "0.8"
 anyhow="1.0.100"
 image ="0.25.5"
 colored="3.1.1"
@@ -182,7 +184,7 @@ regex="1.11.1"
 # silt-lua = {version="0.3.0", optional=true, git="https://github.com/auxnon/silt-lua", branch="copilot/sub-pr-10-again"}
 # `vector`: first-class vec2/vec3/vec4 VM values (glam-backed) — real vector math
 # in Lua instead of {x,y,z} tables, which the model editor leans on heavily.
-silt-lua = {version="0.3.0", optional=true, git="https://github.com/auxnon/silt-lua", branch="main", features=["vector", "lsp", "hot-swap"]}
+silt-lua = {version="0.4.0", optional=true, git="https://github.com/auxnon/silt-lua", branch="main", features=["vector", "lsp", "hot-swap"]}
 piccolo = { git="https://github.com/kyren/piccolo", optional=true } # version="0.2.0",
 # gc-arena = {git="https://github.com/kyren/gc-arena"}
 crossbeam = "0.8.4"

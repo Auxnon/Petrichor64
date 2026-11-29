@@ -9,8 +9,8 @@ attr { mouse_grab = true } --fullscreen = 1
 absolute_speed = 0
 
 aim = make("screen", 0, 0, 0)
-sqimg = gimg("screen")
-rimg = gimg("red")
+sqimg = tex("screen")
+rimg = tex("red")
 ogimg = sqimg:copy()
 ogrimg = rimg:copy()
 local big = make("cube", 0, 0, -10)
@@ -197,9 +197,9 @@ function imgey()
     if scounty > 60 then
         county = county + 1
         scounty = 0
-        sqimg:img(ogimg)
+        sqimg:blit(ogimg)
         rimg:clr()
-        rimg:img(ogrimg)
+        rimg:blit(ogrimg)
         -- sqimg:line(rnd(), rnd(), rnd(), rnd())
         sqimg:text("" .. county, 0, 12)
         if county % 2 == 0 then
@@ -263,7 +263,7 @@ function loop()
         speedcap()
     end
 
-    if istile(player.x, player.y, player.z) then
+    if tile(player.x, player.y, player.z) then
         player.vz = player.vz + 0.02
     elseif player.z > 0 then
         player.vz = player.vz - 0.02
@@ -333,17 +333,17 @@ function loop()
         if b.t < 0 then
             b.ent:kill()
             table.remove(bullets, i)
-            if not istile(b.ent.x, b.ent.y, b.ent.z) then
+            if not tile(b.ent.x, b.ent.y, b.ent.z) then
                 tile("red", b.ent.x, b.ent.y, b.ent.z)
             end
-        elseif istile(b.ent.x, b.ent.y, b.ent.z) then
+        elseif tile(b.ent.x, b.ent.y, b.ent.z) then
             b.ent:kill()
             table.remove(bullets, i)
             tile("red", b.ent.x - b.vx, b.ent.y - b.vy, b.ent.z - b.vz)
         elseif b.ent.z < -2 then
             b.ent:kill()
             table.remove(bullets, i)
-            if not istile(b.ent.x, b.ent.y, b.ent.z) then
+            if not tile(b.ent.x, b.ent.y, b.ent.z) then
                 tile("red", b.ent.x, b.ent.y, b.ent.z)
             end
         end

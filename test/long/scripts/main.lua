@@ -7,14 +7,14 @@ function main()
     local m = loadfile("../hullo.lua")()
     print(" m is " .. m)
 
-    local t = nimg(2047, 12)
+    local t = img(2047, 12)
     -- load
 
 
     local alphanum = "abcdefghijklmnopqrstuvwxyz0123456789{}\":"
     for i = 1, alphanum:len() do
         local c = alphanum:sub(i, i)
-        local im = nimg(10, 10)
+        local im = img(10, 10)
         im:text(c)
         tex(c, im)
         -- typeface[c]=i

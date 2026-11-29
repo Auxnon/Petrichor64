@@ -10,11 +10,11 @@ state = -1
 
 function make_model()
     local mx = 0.5
-    local im = nimg(2, 2)
+    local im = img(2, 2)
     im:fill("000")
     im:pixel(0, 0, "f0f")
     im:pixel(1, 1, "f0f")
-    local im64 = nimg(16, 16)
+    local im64 = img(16, 16)
     im64:fill("000")
     im64:line(0, 0, 0, 15, "f00")
     im64:line(15, 0, 15, 15, "f00")

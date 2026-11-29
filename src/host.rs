@@ -33,6 +33,22 @@ use serde::{Deserialize, Serialize};
 ///   boot app). `init()` (a cart reloading itself) stays.
 /// - `audio`: the sound natives exist but send nowhere; `mic` and `midi` do nothing.
 /// - `host_messages`: the `host` table.
+/// - `saves`: `Nowhere` leaves `stow` and `pull` out.
+/// What keeps a cart's `stow`ed slots between runs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SaveTo {
+    /// No `stow` or `pull` at all.
+    Nowhere,
+    /// A folder of the engine's choosing, one per cart by name: under the
+    /// user's data folder, or the app's own storage on a phone.
+    Engine,
+    /// This folder.
+    Folder(PathBuf),
+    /// The host: slots live in memory, start as `Options::saves`, and each
+    /// `stow` is a [`Request::Stow`] for the host to keep however it likes.
+    Host,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Policy {
     /// `conn`: sockets and websockets.
@@ -54,6 +70,8 @@ pub struct Policy {
     pub mic: bool,
     /// The host channel: Lua `host.send` / `host.recv`.
     pub host_messages: bool,
+    /// `stow` / `pull`: saved game data, and where it is kept.
+    pub saves: SaveTo,
 }
 
 impl Policy {
@@ -68,6 +86,7 @@ impl Policy {
             audio: true,
             mic: true,
             host_messages: true,
+            saves: SaveTo::Engine,
         }
     }
 
@@ -83,6 +102,8 @@ impl Policy {
             audio: true,
             mic: false,
             host_messages: false,
+            // Nothing leaves the instance unless the host carries it out.
+            saves: SaveTo::Host,
         }
     }
 }
@@ -347,6 +368,13 @@ pub enum Request {
         path: std::path::PathBuf,
         mime: &'static str,
     },
+    /// `stow(slot, value)` under [`SaveTo::Host`]: keep these bytes under
+    /// this name and hand them back in `Options::saves` next run. `None`:
+    /// the slot was emptied.
+    Stow {
+        slot: String,
+        data: Option<Vec<u8>>,
+    },
 }
 
 /// Which pointer button, as `mus()` numbers them.
@@ -438,6 +466,9 @@ pub struct Options {
     /// The display's scale factor.
     pub scale: f32,
     pub policy: Policy,
+    /// The cart's saved slots (name, bytes) as the host last had them from
+    /// [`Request::Stow`], for a policy with [`SaveTo::Host`].
+    pub saves: Vec<(String, Vec<u8>)>,
 }
 
 #[cfg(feature = "headed")]
@@ -448,6 +479,7 @@ impl Default for Options {
             size: (640, 548),
             scale: 1.0,
             policy: Policy::open(),
+            saves: vec![],
         }
     }
 }

@@ -32,7 +32,7 @@ e = {
 
 sky:fill("9bbc0f") --cadc9f
 
--- img(gimg("speech"), "=50%-32", 4)
+-- blit(tex("speech"), "=50%-32", 4)
 -- text("test",)
 function main()
 	for key, val in pairs(t) do
@@ -239,7 +239,7 @@ function loop()
 			first_click = false
 
 
-			if istile(xx, yy, block_level) then
+			if tile(xx, yy, block_level) then
 				remove_mode = true
 				print "remove"
 			else

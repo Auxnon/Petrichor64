@@ -28,7 +28,7 @@ pub type SourceMap<'a, 'b> = HashMap<&'b str, SourceEntry<'a>>;
 // 1.0.0 Applesauce
 // 2.1.0 Avocado
 pub fn get_codex_version_string() -> String {
-    "-- Codex 3.0.0 \"Artichoke\"".to_owned()
+    "-- Codex 4.0.0 \"Asparagus\"".to_owned()
 }
 
 pub async fn pack(
@@ -233,6 +233,19 @@ pub async fn unpack(
                     item_name,
                     "",
                     Some(item_buffer.as_slice()),
+                    loggy,
+                );
+            }
+        }
+    }
+
+    if let Some(dir) = map.get("assets") {
+        for (item_name, item_buffer) in dir {
+            if item_name.ends_with(".chunk") {
+                load_chunk(
+                    &model_manager.rig.chunks,
+                    item_name,
+                    Ok(item_buffer.as_slice()),
                     loggy,
                 );
             }
@@ -576,6 +589,18 @@ pub fn bundle_output_name(name: Option<&str>, path: &Path) -> String {
     }
 }
 
+/// A bundled `.chunk` file into the bank `chnk('name')` reads.
+fn load_chunk(
+    bank: &crate::chnk::Bank,
+    name: &str,
+    bytes: Result<&[u8], String>,
+    loggy: &mut Loggy,
+) {
+    if let Err(e) = bytes.and_then(|b| bank.load(name, b)) {
+        loggy.log(LogType::ConfigError, &format!("{}: {}", name, e));
+    }
+}
+
 /// The set of files that go into a bundle zip: every recognised asset
 /// (`is_valid_type`) plus every `.lua` script except `*ignore.lua`, plus every
 /// `.ogg` under `sounds/`. Shared by the engine's `walk_files` and the CLI
@@ -591,7 +616,7 @@ pub fn collect_packable_sources<'a>(
     let mut sources: Vec<&str> = Vec::new();
     for entry in asset_items {
         let ext = entry.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if is_valid_type(ext) {
+        if is_valid_type(ext) || ext == "chunk" {
             if let Some(p) = entry.to_str() {
                 sources.push(p);
             }
@@ -688,6 +713,11 @@ pub fn set_app_home(home: PathBuf) {
     let _ = APP_HOME.set(home);
 }
 
+/// The home `set_app_home` gave, if any.
+pub fn app_home() -> Option<PathBuf> {
+    APP_HOME.get().cloned()
+}
+
 pub fn determine_path(directory: Option<&str>) -> PathBuf {
     if let Some(home) = APP_HOME.get() {
         return match directory {
@@ -759,8 +789,7 @@ sky:fill('FF5')
 function main()
     example = make('example', rnd() * 3. - 1.5, 12, rnd() * 3. - 1.5)
 
-    local im = nimg(16, 16)
-    im:fill('00F')
+    local im = img(16, 16, '00F')
     tex('generated', im)
     generated = make('generated', rnd() * 3. - 1.5, 10, rnd() * 3. - 1.5)
     spin = 0
@@ -1015,6 +1044,14 @@ pub fn walk_files<'a>(
                         let path = entry.to_str().unwrap_or_default();
                         // sources.insert(file_name, (file_name, ext, path, None));
                         // process_asset(device, file_name, ext, buffer)
+                        if ext == "chunk" {
+                            load_chunk(
+                                &model_manager.rig.chunks,
+                                file_name,
+                                std::fs::read(entry).as_deref().map_err(|e| e.to_string()),
+                                loggy,
+                            );
+                        }
                         if is_valid_type(ext) {
                             let chonk = (file_name, ext, path, None);
                             // println!("load🤡chonk {:?}", chonk.0);
@@ -1546,11 +1583,11 @@ function rect(...) end
 --- shorthand for gui:rrect
 function rrect(...) end
 
---- shorthand for gui:img
-function img(...) end
-
 --- shorthand for gui:pixel
 function pixel(...) end
+
+--- shorthand for gui:blit
+function blit(...) end
 
 --- shorthand for gui:fill
 function fill(...) end

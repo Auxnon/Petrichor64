@@ -4,7 +4,7 @@ attr { modernize = 0, glitch = { .5, .12 }, resolution = 720 }
 
 function main()
     t = 0
-    local m = nimg(72, 32)
+    local m = img(72, 32)
     m:text('no signal', 0, 8)
     tex('m', m)
     e = make('m', 0, 5, 0)

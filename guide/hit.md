@@ -10,6 +10,15 @@ Four entry points, all under the `hit` table (`hit.all()`, `hit.cell(id)`,
 `hit.grid(id)`, `hit.pair(a, b)` — see their own doc pages), plus three fields
 on every [entity](#entity): `hit_shape`, `hit_size`, `hit_offset`.
 
+A fifth looks through tiles along a line with no collider involved:
+[hit.ray](#hitray) for the world's tiles, and `ent:ray` on the same page for
+an entity's own grid.
+
+```lua
+local floor = hit.ray("grass", px, py, pz, 0, 0, -1) -- the grass below
+if floor then player.z = floor.z + 1 end
+```
+
 **`hit.pair(a, b)` is a function, not a colon method** (`a:hit(b)`, as first
 asked for) — silt-lua's native-call return plumbing isn't reachable from
 outside the interpreter crate, so a `LuaEnt` userdata method has no way to

@@ -221,27 +221,24 @@ impl TexManager {
     }
 
     /// Upload just one texture's slot (and its extruded gutter) instead of the
-    /// whole atlas. Painting rewrites a texture every frame of a stroke, and a
-    /// full 2048² upload each time is 16MB per frame for a few changed pixels.
-    /// False if the name isn't in the atlas.
+    /// whole atlas. False if the name isn't in the atlas.
     #[cfg(feature = "headed")]
     pub fn refinalize_tex(&self, queue: &Queue, texture: &Texture, name: &str) -> bool {
-        let Some(pos) = self.get_tex_or_not(name) else {
+        let Some((x, y, w, h)) = self.slot(name) else {
             return false;
         };
-        let (aw, ah) = (self.atlas_dim.x, self.atlas_dim.y);
-        let x = (pos.x * aw as f32).round() as u32;
-        let y = (pos.y * ah as f32).round() as u32;
-        let w = (pos.z * aw as f32).round() as u32;
-        let h = (pos.w * ah as f32).round() as u32;
-        let x0 = x.saturating_sub(GUTTER);
-        let y0 = y.saturating_sub(GUTTER);
-        let x1 = (x + w + GUTTER).min(aw);
-        let y1 = (y + h + GUTTER).min(ah);
+        self.upload_rect(queue, texture, self.with_gutter([x, y, x + w, y + h]))
+    }
+
+    /// Upload one box of the atlas (x0, y0, x1, y1, ends exclusive). The rows
+    /// are read where they lie in the atlas: nothing is copied out first.
+    #[cfg(feature = "headed")]
+    pub fn upload_rect(&self, queue: &Queue, texture: &Texture, [x0, y0, x1, y1]: [u32; 4]) -> bool {
+        let (aw, ah) = self.atlas.dimensions();
+        let (x1, y1) = (x1.min(aw), y1.min(ah));
         if x1 <= x0 || y1 <= y0 {
             return false;
         }
-        let region = image::imageops::crop_imm(&self.atlas, x0, y0, x1 - x0, y1 - y0).to_image();
         queue.write_texture(
             wgpu::TexelCopyTextureInfoBase {
                 texture,
@@ -249,19 +246,64 @@ impl TexManager {
                 origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
                 aspect: wgpu::TextureAspect::All,
             },
-            &region,
+            self.atlas.as_raw(),
             wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * region.width()),
-                rows_per_image: Some(region.height()),
+                offset: 4 * (y0 as u64 * aw as u64 + x0 as u64),
+                bytes_per_row: Some(4 * aw),
+                rows_per_image: Some(y1 - y0),
             },
             wgpu::Extent3d {
-                width: region.width(),
-                height: region.height(),
+                width: x1 - x0,
+                height: y1 - y0,
                 depth_or_array_layers: 1,
             },
         );
         true
+    }
+
+    /// A texture's place in the atlas, in pixels: x, y, w, h.
+    pub fn slot(&self, name: &str) -> Option<(u32, u32, u32, u32)> {
+        let pos = self.get_tex_or_not(name)?;
+        let (aw, ah) = (self.atlas_dim.x as f32, self.atlas_dim.y as f32);
+        Some((
+            (pos.x * aw).round() as u32,
+            (pos.y * ah).round() as u32,
+            (pos.z * aw).round() as u32,
+            (pos.w * ah).round() as u32,
+        ))
+    }
+
+    /// A box grown by the gutter, kept inside the atlas.
+    fn with_gutter(&self, [x0, y0, x1, y1]: [u32; 4]) -> [u32; 4] {
+        [
+            x0.saturating_sub(GUTTER),
+            y0.saturating_sub(GUTTER),
+            (x1 + GUTTER).min(self.atlas_dim.x),
+            (y1 + GUTTER).min(self.atlas_dim.y),
+        ]
+    }
+
+    /// Write `part` into an existing texture at `px`, `py` of it, clipped to
+    /// its slot. Returns the box of the atlas that changed (the gutter too, if
+    /// the part reached the texture's edge), or None if there is no such
+    /// texture or the part lies outside it.
+    pub fn patch_texture(&mut self, name: &str, px: u32, py: u32, part: &RgbaImage) -> Option<[u32; 4]> {
+        let (x, y, w, h) = self.slot(name)?;
+        if px >= w || py >= h {
+            return None;
+        }
+        let pw = part.width().min(w - px);
+        let ph = part.height().min(h - py);
+        if pw == 0 || ph == 0 {
+            return None;
+        }
+        blit(&mut self.atlas, part, x + px, y + py, pw, ph);
+        let rect = [x + px, y + py, x + px + pw, y + py + ph];
+        if px == 0 || py == 0 || px + pw == w || py + ph == h {
+            extrude(&mut self.atlas, x, y, w, h);
+            return Some(self.with_gutter(rect));
+        }
+        Some(rect)
     }
 
     /**locate a position in the  master texture atlas, return a v4 of the tex coord x y offset and the scaleX scaleY to multiply the uv by to get the intended texture */
@@ -528,8 +570,7 @@ impl TexManager {
                 let w = (pos.z * self.atlas_dim.x as f32).round() as u32;
                 let h = (pos.w * self.atlas_dim.y as f32).round() as u32;
                 // only within its slot: a bigger image would paint over neighbours
-                let source = image::imageops::crop_imm(&source, 0, 0, w, h).to_image();
-                image::imageops::replace(&mut self.atlas, &source, x as i64, y as i64);
+                blit(&mut self.atlas, &source, x, y, w, h);
                 extrude(&mut self.atlas, x, y, w, h);
                 // image::imageops::overlay(master_img, &source, x as i64, y as i64);
             }
@@ -936,19 +977,101 @@ fn extrude(atlas: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32) {
         return;
     }
     let (aw, ah) = atlas.dimensions();
-    let x0 = x as i64 - GUTTER as i64;
-    let y0 = y as i64 - GUTTER as i64;
-    for gy in y0..(y + h + GUTTER) as i64 {
-        for gx in x0..(x + w + GUTTER) as i64 {
-            let inside =
-                gx >= x as i64 && gx < (x + w) as i64 && gy >= y as i64 && gy < (y + h) as i64;
-            if inside || gx < 0 || gy < 0 || gx >= aw as i64 || gy >= ah as i64 {
-                continue;
+    let (x, y, w, h) = (x as i64, y as i64, w as i64, h as i64);
+    let g = GUTTER as i64;
+    let mut ring = |gx: i64, gy: i64| {
+        if gx < 0 || gy < 0 || gx >= aw as i64 || gy >= ah as i64 {
+            return;
+        }
+        let sx = gx.clamp(x, x + w - 1) as u32;
+        let sy = gy.clamp(y, y + h - 1) as u32;
+        let p = *atlas.get_pixel(sx, sy);
+        atlas.put_pixel(gx as u32, gy as u32, p);
+    };
+    // only the ring is walked, not the texture inside it
+    for gy in (y - g)..(y + h + g) {
+        if gy < y || gy >= y + h {
+            for gx in (x - g)..(x + w + g) {
+                ring(gx, gy);
             }
-            let sx = gx.clamp(x as i64, (x + w - 1) as i64) as u32;
-            let sy = gy.clamp(y as i64, (y + h - 1) as i64) as u32;
-            let p = *atlas.get_pixel(sx, sy);
-            atlas.put_pixel(gx as u32, gy as u32, p);
+        } else {
+            for d in 1..=g {
+                ring(x - d, gy);
+                ring(x + w - 1 + d, gy);
+            }
+        }
+    }
+}
+
+/// Copy the top left `w` x `h` of `src` (or as much of that as it has) into
+/// `dst` at `dx`, `dy`, a row at a time, clipped to `dst`.
+fn blit(dst: &mut RgbaImage, src: &RgbaImage, dx: u32, dy: u32, w: u32, h: u32) {
+    let (dw, dh) = dst.dimensions();
+    if dx >= dw || dy >= dh {
+        return;
+    }
+    let w = w.min(src.width()).min(dw - dx) as usize;
+    let h = h.min(src.height()).min(dh - dy);
+    let (sw, dw) = (src.width() as usize, dw as usize);
+    let (from, to) = (src.as_raw(), &mut **dst);
+    for row in 0..h as usize {
+        let s = 4 * row * sw;
+        let d = 4 * ((dy as usize + row) * dw + dx as usize);
+        to[d..d + 4 * w].copy_from_slice(&from[s..s + 4 * w]);
+    }
+}
+
+/// Texture images kept beside a Lua VM that can't ask the main thread for
+/// them: the web worker, where `tex('name')` can't wait on a reply. Main sends
+/// every texture once before the scripts run (`HostToVm::Textures`), and the
+/// VM's own `tex` writes are applied here as they are sent, the same way
+/// `TexManager` applies them, so a read after a write is right. Off (and
+/// empty) everywhere else.
+#[derive(Default)]
+pub struct Mirror {
+    on: std::sync::atomic::AtomicBool,
+    images: std::sync::Mutex<HashMap<String, RgbaImage>>,
+}
+
+impl Mirror {
+    /// Reads are answered from here from now on.
+    pub fn enable(&self) {
+        self.on.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn on(&self) -> bool {
+        self.on.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    /// A texture as main holds it. False if the bytes aren't `w` x `h` RGBA.
+    pub fn load(&self, name: &str, w: u32, h: u32, px: Vec<u8>) -> bool {
+        match RgbaImage::from_raw(w, h, px) {
+            Some(im) => {
+                self.images.lock().unwrap().insert(name.to_string(), im);
+                true
+            }
+            None => false,
+        }
+    }
+    pub fn get(&self, name: &str) -> Option<RgbaImage> {
+        self.images.lock().unwrap().get(name).cloned()
+    }
+    /// A whole image sent as `name`: new, or over the one there, which keeps
+    /// its size as its atlas slot does (`TexManager::overwrite_texture`).
+    pub fn set(&self, name: &str, image: &RgbaImage) {
+        let mut images = self.images.lock().unwrap();
+        match images.get_mut(name) {
+            Some(old) => {
+                let (w, h) = old.dimensions();
+                blit(old, image, 0, 0, w, h);
+            }
+            None => {
+                images.insert(name.to_string(), image.clone());
+            }
+        }
+    }
+    /// A box of `name` (`TexManager::patch_texture`).
+    pub fn patch(&self, name: &str, x: u32, y: u32, part: &RgbaImage) {
+        if let Some(old) = self.images.lock().unwrap().get_mut(name) {
+            blit(old, part, x, y, part.width(), part.height());
         }
     }
 }
@@ -1314,6 +1437,67 @@ mod tests {
         assert_eq!(px(&tm, b, -1, 0), [0, 255, 0, 255]);
         assert_eq!(px(&tm, b, -1, -1), [0, 255, 0, 255]);
         assert_eq!(px(&tm, b, 0, -1), [0, 255, 0, 255]);
+    }
+
+    /// A patch lands at its offset inside the texture, reports only its own
+    /// box when it stays clear of the edge, and redoes the gutter when it
+    /// doesn't. One that overhangs is clipped to the texture.
+    #[test]
+    fn a_patch_touches_only_its_box_of_the_texture() {
+        let mut tm = TexManager::new();
+        let red = [255, 0, 0, 255];
+        let green = [0, 255, 0, 255];
+        let pos = tm.locate(RgbaImage::from_pixel(8, 6, image::Rgba(red)));
+        let other = tm.locate(RgbaImage::from_pixel(8, 6, image::Rgba([0, 0, 255, 255])));
+        tm.dictionary.insert("red".to_string(), pos);
+        let (x, y, w, h) = tm.slot("red").unwrap();
+        assert_eq!((w, h), (8, 6));
+        let before = tm.atlas.clone();
+
+        let dab = RgbaImage::from_pixel(2, 2, image::Rgba(green));
+        assert_eq!(tm.patch_texture("red", 3, 2, &dab), Some([x + 3, y + 2, x + 5, y + 4]));
+        for (ax, ay, p) in tm.atlas.enumerate_pixels() {
+            let inside = (x + 3..x + 5).contains(&ax) && (y + 2..y + 4).contains(&ay);
+            let want = if inside { green } else { before.get_pixel(ax, ay).0 };
+            assert_eq!(p.0, want, "at {ax},{ay}");
+        }
+
+        // on the right edge, and hanging over it: clipped, gutter redone
+        let rect = tm.patch_texture("red", 7, 0, &dab).unwrap();
+        assert_eq!(rect, [x + 7 - GUTTER, y.saturating_sub(GUTTER), x + 8 + GUTTER, y + 2 + GUTTER]);
+        assert_eq!(px(&tm, pos, 7, 1), green);
+        assert_eq!(px(&tm, pos, 8, 1), green, "the gutter follows the new edge");
+        assert_eq!(px(&tm, other, 0, 0), [0, 0, 255, 255], "the neighbour is untouched");
+        assert_eq!(px(&tm, other, 7, 5), [0, 0, 255, 255]);
+
+        assert_eq!(tm.patch_texture("red", 8, 0, &dab), None, "outside the texture");
+        assert_eq!(tm.patch_texture("nope", 0, 0, &dab), None, "no such texture");
+    }
+
+    /// The worker's copy answers reads and follows writes as the atlas does:
+    /// an existing texture keeps its size, a patch lands at its offset.
+    #[test]
+    fn the_mirror_follows_writes_like_the_atlas() {
+        let m = Mirror::default();
+        assert!(!m.on());
+        assert!(m.load("a", 4, 2, vec![9; 32]));
+        assert!(!m.load("bad", 4, 2, vec![9; 5]));
+        assert!(m.get("bad").is_none());
+        // a bigger image over it is cut to the size it has
+        m.set("a", &RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 4])));
+        let a = m.get("a").unwrap();
+        assert_eq!(a.dimensions(), (4, 2));
+        assert_eq!(a.get_pixel(3, 1).0, [1, 2, 3, 4]);
+        // a patch, hanging over the edge
+        m.patch("a", 3, 1, &RgbaImage::from_pixel(2, 2, image::Rgba([7, 7, 7, 7])));
+        let a = m.get("a").unwrap();
+        assert_eq!(a.get_pixel(3, 1).0, [7, 7, 7, 7]);
+        assert_eq!(a.get_pixel(2, 1).0, [1, 2, 3, 4]);
+        // a new name is taken whole; a patch to a name it hasn't is dropped
+        m.set("b", &RgbaImage::new(3, 3));
+        assert_eq!(m.get("b").unwrap().dimensions(), (3, 3));
+        m.patch("c", 0, 0, &RgbaImage::new(1, 1));
+        assert!(m.get("c").is_none());
     }
 
     /// Tiles cut from one sheet are packed apart, each with its own gutter, so

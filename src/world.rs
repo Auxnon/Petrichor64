@@ -26,6 +26,13 @@ texture index of 1 is "plain" and unmodifies texture
 pub enum TileCommand {
     // Make((String, String, String, String, String, String, String)),
     Set(Vec<(String, IVec4)>),
+    /// A region of tiles in one message. Not answered: commands from one Lua
+    /// thread arrive in order, so a later `istile` already sees it.
+    Fill(crate::tile::TileBatch),
+    /// `tile(chnk, x, y, z)`. Not answered, like `Fill`.
+    Place(std::sync::Arc<crate::chnk::Chnk>, IVec3),
+    /// `chnk(x, y, z, w, h, d)`: low corner and size.
+    Grab(IVec3, IVec3),
     Drop(IVec3),
     /** Retrieve changes before rendering */
     Check(),
@@ -35,6 +42,8 @@ pub enum TileCommand {
     Is(IVec3),
     /** Find first occurence in a direction until limit is reached*/
     First(Option<String>, IVec3, IVec3, u32),
+    /** The first of these cells, in order, holding the tile (or empty, for None) */
+    Along(Option<String>, Vec<IVec3>),
     /* Compute a path from point A to B with a integer gravity (0,0,0 for none) a step size, 0 for flat, and a limit to search before giving up */
     Path(IVec3, IVec3, IVec3, u32, u32),
     /** Apply a mobility score for a block type */
@@ -55,6 +64,7 @@ pub enum TileResponse {
     Found(Option<(String, u8)>),
     Chunks(Vec<Chunk>, bool),
     Location(Option<[i32; 3]>),
+    Grabbed(Result<crate::chnk::Chnk, String>),
 }
 
 pub struct WorldInstance {
@@ -348,8 +358,8 @@ impl World {
                     //     // crate::model::edit_cube(name, vec![t, w, n, e, s, b], a_device);
                     //     res_handle(response.send(TileResponse::Success(true)))
                     // }
-                    (TileCommand::Set(tiles), response) => {
-                        // log(format!("set tile {}", tiles[0].0));
+                    // Not answered, like `Fill`: nothing waits on it.
+                    (TileCommand::Set(tiles), _) => {
                         layer.set_tile(
                             &instance,
                             &tiles[0].0.to_lowercase(),
@@ -358,8 +368,17 @@ impl World {
                             tiles[0].1.z as i32,
                             tiles[0].1.w as i32,
                         );
-                        res_handle(response.send(TileResponse::Success(true)), &loggy)
                     }
+                    (TileCommand::Fill(batch), _) => {
+                        layer.set_tiles(&instance, &batch);
+                    }
+                    (TileCommand::Place(chnk, at), _) => {
+                        layer.place(&instance, &chnk, at);
+                    }
+                    (TileCommand::Grab(at, size), response) => res_handle(
+                        response.send(TileResponse::Grabbed(layer.grab(&instance, at, size))),
+                        &loggy,
+                    ),
                     (TileCommand::Check(), response) => {
                         let chunks = layer.get_dirty();
                         let dropped = layer.dropped;
@@ -416,6 +435,10 @@ impl World {
                         let res = layer.first_tile(
                             &instance, tile, pos.x, pos.y, pos.z, dir.x, dir.y, dir.z, limit,
                         );
+                        res_handle(response.send(TileResponse::Location(res)), &loggy)
+                    }
+                    (TileCommand::Along(tile, cells), response) => {
+                        let res = layer.first_among(&instance, tile, &cells);
                         res_handle(response.send(TileResponse::Location(res)), &loggy)
                     }
                     _ => {
@@ -585,20 +608,51 @@ impl World {
         z: i32,
         r: u8,
     ) {
-        let (tx, rx) = sync_channel::<TileResponse>(0);
-        match sender.send((TileCommand::Set(vec![(t, ivec4(r as i32, x, y, z))]), tx)) {
-            Ok(_) => {
-                // Native waits for the world thread's ack; the wasm VM runs in a
-                // worker with no world thread yet, so it can't block here.
-                #[cfg(not(target_arch = "wasm32"))]
-                match rx.recv() {
-                    Ok(TileResponse::Success(true)) => {}
-                    _ => {}
-                }
-                #[cfg(target_arch = "wasm32")]
-                let _ = rx;
+        // No wait for the world thread: its commands arrive in order, so a
+        // read that follows this already sees the tile.
+        let (tx, _rx) = sync_channel::<TileResponse>(0);
+        let _ = sender.send((TileCommand::Set(vec![(t, ivec4(r as i32, x, y, z))]), tx));
+    }
+    /// Send a region of tiles. Doesn't wait: see `TileCommand::Fill`.
+    pub fn set_tiles(
+        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+        batch: crate::tile::TileBatch,
+    ) {
+        let (tx, _rx) = sync_channel::<TileResponse>(0);
+        let _ = sender.send((TileCommand::Fill(batch), tx));
+    }
+    /// Place a chunk. Doesn't wait: see `TileCommand::Fill`.
+    pub fn place(
+        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+        chnk: std::sync::Arc<crate::chnk::Chnk>,
+        at: IVec3,
+    ) {
+        let (tx, _rx) = sync_channel::<TileResponse>(0);
+        let _ = sender.send((TileCommand::Place(chnk, at), tx));
+    }
+    /// Copy a box of the world out as a chunk.
+    pub fn grab(
+        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+        at: IVec3,
+        size: IVec3,
+    ) -> Result<crate::chnk::Chnk, String> {
+        // The web's VM worker applies tile commands after the script has
+        // run, so nothing can be read back while it does.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (sender, at, size);
+            return Err("chnk: reading tiles back isn't supported on the web yet".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (tx, rx) = sync_channel::<TileResponse>(0);
+            match sender.send((TileCommand::Grab(at, size), tx)) {
+                Ok(_) => match rx.recv() {
+                    Ok(TileResponse::Grabbed(c)) => c,
+                    _ => Err("chnk: the world didn't answer".to_string()),
+                },
+                _ => Err("chnk: the world is gone".to_string()),
             }
-            _ => {}
         }
     }
     pub fn drop_chunk(
@@ -677,6 +731,30 @@ impl World {
                     // println!("is tile {} {} {} {}", x, y, z, b);
                     l
                 }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The first cell on a ray holding `tile` (or empty, for None): the ray
+    /// starts at the point `from`, and up to `limit` cells after the one it
+    /// starts in are looked at.
+    pub fn ray_tile(
+        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+        tile: Option<String>,
+        from: glam::DVec3,
+        dir: glam::DVec3,
+        limit: usize,
+    ) -> Option<[i32; 3]> {
+        let cells = cells_on_ray(from, dir, limit);
+        if cells.is_empty() {
+            return None;
+        }
+        let (tx, rx) = sync_channel::<TileResponse>(0);
+        match sender.send((TileCommand::Along(tile, cells), tx)) {
+            Ok(_) => match rx.recv() {
+                Ok(TileResponse::Location(l)) => l,
                 _ => None,
             },
             _ => None,
@@ -998,3 +1076,77 @@ fn res_handle(
 //     println!("World::{}", s);
 //     crate::log::log(format!("World::{}", s));
 // }
+
+/// The cells a ray passes through after the one it starts in, nearest first.
+/// Crossing exactly through an edge or corner takes one axis at a time (x,
+/// then y, then z), so no cell is skipped diagonally.
+pub fn cells_on_ray(from: glam::DVec3, dir: glam::DVec3, limit: usize) -> Vec<IVec3> {
+    let mut out = Vec::new();
+    if dir == glam::DVec3::ZERO || !dir.is_finite() || !from.is_finite() {
+        return out;
+    }
+    let mut cell = from.floor().as_ivec3();
+    let mut step = [0i32; 3];
+    // how far along the ray the next wall on each axis is, and the gap between walls
+    let mut next = [f64::INFINITY; 3];
+    let mut gap = [f64::INFINITY; 3];
+    for a in 0..3 {
+        let d = dir[a];
+        if d > 0. {
+            step[a] = 1;
+            next[a] = (cell[a] as f64 + 1. - from[a]) / d;
+            gap[a] = 1. / d;
+        } else if d < 0. {
+            step[a] = -1;
+            next[a] = (cell[a] as f64 - from[a]) / d;
+            gap[a] = -1. / d;
+        }
+    }
+    while out.len() < limit {
+        let a = if next[0] <= next[1] && next[0] <= next[2] {
+            0
+        } else if next[1] <= next[2] {
+            1
+        } else {
+            2
+        };
+        cell[a] += step[a];
+        next[a] += gap[a];
+        out.push(cell);
+    }
+    out
+}
+
+#[cfg(test)]
+mod ray_tests {
+    use super::cells_on_ray;
+    use glam::{dvec3, ivec3};
+
+    #[test]
+    fn a_ray_along_an_axis_visits_each_cell_after_its_own() {
+        let c = cells_on_ray(dvec3(0.5, 0.5, 0.5), dvec3(-2., 0., 0.), 3);
+        assert_eq!(c, vec![ivec3(-1, 0, 0), ivec3(-2, 0, 0), ivec3(-3, 0, 0)]);
+    }
+
+    #[test]
+    fn a_slanted_ray_never_jumps_a_corner() {
+        let c = cells_on_ray(dvec3(0.5, 0.5, 0.5), dvec3(1., 0.5, 0.), 4);
+        assert_eq!(
+            c,
+            vec![ivec3(1, 0, 0), ivec3(1, 1, 0), ivec3(2, 1, 0), ivec3(3, 1, 0)]
+        );
+        // each step changes one axis by one
+        let all = cells_on_ray(dvec3(0.2, 0.9, 0.4), dvec3(0.3, -0.8, 0.5), 50);
+        assert_eq!(all.len(), 50);
+        let mut last = ivec3(0, 0, 0);
+        for c in all {
+            assert_eq!((c - last).abs().element_sum(), 1);
+            last = c;
+        }
+    }
+
+    #[test]
+    fn no_direction_is_no_cells() {
+        assert!(cells_on_ray(dvec3(0., 0., 0.), dvec3(0., 0., 0.), 9).is_empty());
+    }
+}

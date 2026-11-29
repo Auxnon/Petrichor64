@@ -4,7 +4,7 @@ sky:fill('FF5')
 function main()
     example = make('example', rnd() * 3. - 1.5, 12, rnd() * 3. - 1.5)
 
-    local im = nimg(16, 16)
+    local im = img(16, 16)
     im:fill('00F')
     tex('generated', im)
     generated = make('generated', rnd() * 3. - 1.5, 10, rnd() * 3. - 1.5)

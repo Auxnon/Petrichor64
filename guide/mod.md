@@ -1,6 +1,6 @@
 ## mod
 
-_set model_
+_set model, or list models_
 
 ```lua
 ---@alias regular_data {v:number[3][], u?:number[2][]}, i?:integer[], n?:number[3][], t?:string|string[]}
@@ -9,8 +9,20 @@ _set model_
 ---@alias polygon_data {p:(number[3]|vec3)[], f:integer[][], fu?:number[2][], fc?:number[2][][], ft?:string[], t?:string, scale?:number}
 ---@alias line_data {l:(number[3]|vec3)[], lw?:number|number[], lu?:number[2][], t?:string, scale?:number}
 ---@type fun(asset:string, data:regular_data|quad_data|cube_data|polygon_data|line_data)
+---@type fun(search:string):string[]
 function mod(asset,data)
 ```
+
+With a name alone, `mod('search')` lists the models whose names start with
+`search` (`mod('')` lists them all). This was `gmod`.
+
+```lua
+if #mod("card") == 0 then
+    -- no model called card yet
+end
+```
+
+With data it sets a model:
 
 Create a mesh based on provided data and store as a model asset. A mesh can be created under 3 distinct types: Either fully by vertices and indices etc, as quad data with the rest interpreted via an experimental mechanism, or as a simple cube with more granular control the normal cube map.
 

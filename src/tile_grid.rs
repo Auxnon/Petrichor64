@@ -140,6 +140,19 @@ impl TileGrid {
         }
     }
 
+/// The first of `cells`, in order, holding `target`; with no target, the
+    /// first that holds nothing.
+    pub fn first_among(&self, target: Option<&str>, cells: &[glam::IVec3]) -> Option<[i32; 3]> {
+        cells.iter().find_map(|c| {
+            let hit = match (target, self.get_tile(c.x, c.y, c.z)) {
+                (None, None) => true,
+                (Some(t), Some((asset, _))) => asset == t,
+                _ => false,
+            };
+            hit.then(|| [c.x, c.y, c.z])
+        })
+    }
+
     pub fn get_tile(&self, ix: i32, iy: i32, iz: i32) -> Option<(String, u8)> {
         self.chunks
             .get(&grid_chunk_key(ix, iy, iz))
@@ -167,38 +180,6 @@ impl TileGrid {
             self.dirty = true;
         }
         self.has_tiles = false;
-    }
-
-    /// Mirrors `ftile`. Unlike the world's `Layer::first_tile` (which
-    /// chunk-hops to stay cheap at planetary scale), this just steps
-    /// directly — a grid is expected to be small (a platform, not a world),
-    /// and `limit` is already capped by the caller (100, matching `ftile`),
-    /// so a plain per-step lookup is simpler and plenty cheap here.
-    pub fn first_tile(
-        &self,
-        target: Option<&str>,
-        mut ix: i32,
-        mut iy: i32,
-        mut iz: i32,
-        dx: i32,
-        dy: i32,
-        dz: i32,
-        limit: u32,
-    ) -> Option<[i32; 3]> {
-        if limit == 0 || (dx == 0 && dy == 0 && dz == 0) {
-            return None;
-        }
-        for _ in 0..limit {
-            ix += dx;
-            iy += dy;
-            iz += dz;
-            match (target, self.get_tile(ix, iy, iz)) {
-                (None, None) => return Some([ix, iy, iz]),
-                (Some(t), Some((asset, _))) if asset == t => return Some([ix, iy, iz]),
-                _ => {}
-            }
-        }
-        None
     }
 }
 
@@ -246,22 +227,14 @@ mod tests {
     }
 
     #[test]
-    fn first_tile_finds_a_named_match_and_stops_at_limit() {
-        let mut g = TileGrid::new();
-        g.set_tile("wall".to_string(), 0, 3, 0, 0);
-        let hit = g.first_tile(Some("wall"), 0, 0, 0, 1, 0, 0, 10);
-        assert_eq!(hit, Some([3, 0, 0]));
-        let miss = g.first_tile(Some("wall"), 0, 0, 0, 1, 0, 0, 2);
-        assert_eq!(miss, None, "must respect the search limit");
-    }
-
-    #[test]
-    fn first_tile_finds_first_empty_cell_when_target_is_none() {
+    fn first_among_takes_the_nearest_match_or_gap() {
         let mut g = TileGrid::new();
         g.set_tile("wall".to_string(), 0, 1, 0, 0);
-        g.set_tile("wall".to_string(), 0, 2, 0, 0);
-        let hit = g.first_tile(None, 0, 0, 0, 1, 0, 0, 10);
-        assert_eq!(hit, Some([3, 0, 0]), "first empty cell past the two walls");
+        g.set_tile("door".to_string(), 0, 2, 0, 0);
+        let line: Vec<glam::IVec3> = (0..5).map(|x| glam::ivec3(x, 0, 0)).collect();
+        assert_eq!(g.first_among(Some("door"), &line), Some([2, 0, 0]));
+        assert_eq!(g.first_among(None, &line), Some([0, 0, 0]));
+        assert_eq!(g.first_among(Some("roof"), &line), None);
     }
 
     #[test]

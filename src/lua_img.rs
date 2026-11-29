@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use crate::{
     command::{num, numop},
-    gui::{direct_fill, direct_image, direct_line, direct_pixel, direct_rect, direct_text},
+    gui::{direct_fill, direct_image, direct_line, direct_pixel, direct_rect, direct_text, eval},
+    lua_define::LuaResponse,
 };
 use glam::{vec4, Vec4};
 use image::RgbaImage;
@@ -27,6 +28,10 @@ pub struct LuaImg {
     pub width: u32,
     pub height: u32,
     pub image: RgbaImage,
+    /// The texture this image belongs to, if it was made by `img('name', w, h)`
+    /// or fetched with `tex('name')`: what `tex(image)` writes it back as.
+    /// A `copy()` has none.
+    pub name: Option<String>,
     /// The last *completed* frame, and whether it still needs uploading.
     ///
     /// `image` is written a draw call at a time by the Lua thread, so reading it
@@ -36,11 +41,79 @@ pub struct LuaImg {
     /// the renderer only ever sees frames that were finished.
     ///
     /// `None` until something publishes: only the gui and sky rasters are ever
-    /// presented, and an image the game made with `nimg` shouldn't pay for a second
+    /// presented, and an image the game made with `img` shouldn't pay for a second
     /// buffer it never uses.
     presented: Option<RgbaImage>,
     presented_dirty: bool,
     letters: Arc<RgbaImage>,
+    /// What `tex` still owes the texture this image is named for. Behind a
+    /// lock only because `tex` reaches the image through a shared borrow.
+    sent: std::sync::Mutex<Sent>,
+}
+
+/// How far a named image and its texture have drifted apart.
+#[derive(Default, Clone, Copy)]
+struct Sent {
+    /// The texture held exactly this image the last time `tex` sent it (or
+    /// `tex('name')` fetched it). Until then the whole image has to go.
+    synced: bool,
+    /// The box around every pixel drawn since: x0, y0, x1, y1, ends exclusive.
+    changed: Option<[u32; 4]>,
+}
+
+#[cfg(test)]
+mod sent_tests {
+    use super::*;
+
+    fn named(w: u32, h: u32) -> LuaImg {
+        LuaImg::new(0, RgbaImage::new(w, h), w, h, Arc::new(RgbaImage::new(1, 1)))
+            .named("a".to_string())
+    }
+
+    #[test]
+    fn the_whole_image_goes_until_the_texture_has_it() {
+        let mut im = named(8, 8);
+        im.touch(1, 1, 2, 2);
+        assert_eq!(im.pending("a"), Pending::Whole);
+        im.sent_as("a");
+        assert_eq!(im.pending("a"), Pending::Nothing);
+        assert_eq!(im.pending("b"), Pending::Whole, "another name knows nothing of it");
+    }
+
+    #[test]
+    fn boxes_join_and_clip_to_the_image() {
+        let mut im = named(8, 8);
+        im.sent_as("a");
+        im.touch(-5, 2, 3, 4);
+        im.touch(6, 3, 99, 5);
+        assert_eq!(im.pending("a"), Pending::Part([0, 2, 8, 5]));
+        im.touch(50, 50, 60, 60);
+        assert_eq!(im.pending("a"), Pending::Part([0, 2, 8, 5]), "off the image: nothing");
+        // sending under another name doesn't settle its own
+        im.sent_as("b");
+        assert_eq!(im.pending("a"), Pending::Part([0, 2, 8, 5]));
+        im.touch_all();
+        assert_eq!(im.pending("a"), Pending::Whole);
+    }
+
+    #[test]
+    fn a_copy_or_a_new_size_starts_over() {
+        let mut im = named(8, 8);
+        im.sent_as("a");
+        assert_eq!(im.clone().pending("a"), Pending::Whole);
+        im.resize(4, 4);
+        assert_eq!(im.pending("a"), Pending::Whole);
+    }
+}
+
+/// What a `tex` call has to send.
+#[derive(Debug, PartialEq)]
+pub enum Pending {
+    /// Nothing was drawn since the last send.
+    Nothing,
+    /// Only this box changed: x0, y0, x1, y1, ends exclusive.
+    Part([u32; 4]),
+    Whole,
 }
 
 impl LuaImg {
@@ -57,10 +130,26 @@ impl LuaImg {
             image,
             width,
             height,
+            name: None,
             presented: None,
             presented_dirty: false,
             letters,
+            sent: Default::default(),
         }
+    }
+    /// The same image, remembering the texture it stands for.
+    pub fn named(mut self, name: String) -> Self {
+        self.name = Some(name);
+        self
+    }
+    /// A rect's arguments as whole pixels (what `direct_rect` would make of
+    /// them), with the box it covers marked as drawn.
+    fn rect_box(&mut self, x: Value, y: Value, w: Value, h: Value) -> [LuaResponse; 4] {
+        let (x, y) = (eval(num(x), self.width) as i64, eval(num(y), self.height) as i64);
+        let w = eval(num(w), self.width).max(1) as i64;
+        let h = eval(num(h), self.height).max(1) as i64;
+        self.touch(x, y, x + w, y + h);
+        [x, y, w, h].map(LuaResponse::Integer)
     }
     pub fn empty() -> Self {
         Self {
@@ -69,9 +158,11 @@ impl LuaImg {
             image: RgbaImage::new(1, 1),
             width: 1,
             height: 1,
+            name: None,
             presented: None,
             presented_dirty: false,
             letters: Arc::new(RgbaImage::new(1, 1)),
+            sent: Default::default(),
         }
     }
     pub fn clone(&self) -> Self {
@@ -81,9 +172,13 @@ impl LuaImg {
             image: self.image.clone(),
             width: self.width,
             height: self.height,
+            // A copy is a new image: it doesn't stand for the texture the
+            // original does, so `tex(copy)` has to be given a name.
+            name: None,
             presented: None,
             presented_dirty: false,
             letters: self.letters.clone(),
+            sent: Default::default(),
         }
     }
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -96,6 +191,59 @@ impl LuaImg {
         self.presented = None;
         self.presented_dirty = false;
         self.dirty = true;
+        // a different size is a different image as far as its texture goes
+        *self.sent.get_mut().unwrap() = Sent::default();
+    }
+
+    /// Pixels in this box were drawn (ends exclusive, clipped to the image).
+    pub fn touch(&mut self, x0: i64, y0: i64, x1: i64, y1: i64) {
+        self.dirty = true;
+        let (w, h) = (self.image.width() as i64, self.image.height() as i64);
+        let (x0, y0, x1, y1) = (x0.max(0), y0.max(0), x1.min(w), y1.min(h));
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let new = [x0 as u32, y0 as u32, x1 as u32, y1 as u32];
+        let sent = self.sent.get_mut().unwrap();
+        sent.changed = Some(match sent.changed {
+            Some(o) => [o[0].min(new[0]), o[1].min(new[1]), o[2].max(new[2]), o[3].max(new[3])],
+            None => new,
+        });
+    }
+
+    /// Any pixel may have been drawn.
+    pub fn touch_all(&mut self) {
+        self.touch(0, 0, i64::MAX, i64::MAX);
+    }
+
+    /// What sending this image as the texture `name` takes: only what was
+    /// drawn since the last send if `name` is the image's own and the texture
+    /// already holds the rest, the whole image otherwise.
+    pub fn pending(&self, name: &str) -> Pending {
+        let sent = self.sent.lock().unwrap();
+        if !sent.synced || self.name.as_deref() != Some(name) {
+            return Pending::Whole;
+        }
+        match sent.changed {
+            None => Pending::Nothing,
+            Some([0, 0, x1, y1]) if x1 == self.image.width() && y1 == self.image.height() => {
+                Pending::Whole
+            }
+            Some(r) => Pending::Part(r),
+        }
+    }
+
+    /// The image went out as the texture `name` (or was fetched from it): if
+    /// that is its own name, the two now agree.
+    pub fn sent_as(&self, name: &str) {
+        if self.name.as_deref() == Some(name) {
+            *self.sent.lock().unwrap() = Sent { synced: true, changed: None };
+        }
+    }
+
+    /// A copy of one box of the image (ends exclusive).
+    pub fn part(&self, [x0, y0, x1, y1]: [u32; 4]) -> RgbaImage {
+        image::imageops::crop_imm(&self.image, x0, y0, x1 - x0, y1 - y0).to_image()
     }
 
     /// Called by the owning Lua thread once its loop has finished drawing: take a
@@ -170,16 +318,20 @@ impl UserData for LuaImg {
             "line",
             |_vm, _mc, this, (x, y, x2, y2, rgb): (Value, Value, Value, Value, Value)| {
                 let im = safe_unwrap!(this);
-                im.dirty = true;
                 let c = get_color(rgb);
+                // evaluated here, and handed on as whole pixels, to know the
+                // box the line lands in
+                let (x, y) = (eval(num(x), im.width) as i64, eval(num(y), im.height) as i64);
+                let (x2, y2) = (eval(num(x2), im.width) as i64, eval(num(y2), im.height) as i64);
+                im.touch(x.min(x2), y.min(y2), x.max(x2) + 1, y.max(y2) + 1);
                 direct_line(
                     &mut im.image,
                     im.width,
                     im.height,
-                    num(x),
-                    num(y),
-                    num(x2),
-                    num(y2),
+                    LuaResponse::Integer(x),
+                    LuaResponse::Integer(y),
+                    LuaResponse::Integer(x2),
+                    LuaResponse::Integer(y2),
                     c,
                 );
                 Ok(())
@@ -190,19 +342,9 @@ impl UserData for LuaImg {
             "rect",
             |_, _mc, this, (x, y, w, h, rgb): (Value, Value, Value, Value, Value)| {
                 let im = safe_unwrap!(this);
-                im.dirty = true;
                 let c = get_color(rgb);
-                direct_rect(
-                    &mut im.image,
-                    im.width,
-                    im.height,
-                    num(x),
-                    num(y),
-                    num(w),
-                    num(h),
-                    c,
-                    None,
-                );
+                let [x, y, w, h] = im.rect_box(x, y, w, h);
+                direct_rect(&mut im.image, im.width, im.height, x, y, w, h, c, None);
                 Ok(())
             },
         );
@@ -210,16 +352,16 @@ impl UserData for LuaImg {
             "rrect",
             |_, _, this_res, (x, y, w, h, ro, rgb): (Value, Value, Value, Value, Value, Value)| {
                 let this = safe_unwrap!(this_res);
-                this.dirty = true;
                 let c = get_color(rgb);
+                let [x, y, w, h] = this.rect_box(x, y, w, h);
                 direct_rect(
                     &mut this.image,
                     this.width,
                     this.height,
-                    num(x),
-                    num(y),
-                    num(w),
-                    num(h),
+                    x,
+                    y,
+                    w,
+                    h,
                     c,
                     Some(num(ro)),
                 );
@@ -240,7 +382,7 @@ impl UserData for LuaImg {
                 Option<bool>,
             )| {
                 let this = safe_unwrap!(this_res);
-                this.dirty = true;
+                this.touch_all();
                 let c = match rgb {
                     Some(rgba) => get_color(rgba),
                     _ => vec4(1., 1., 1., 1.),
@@ -260,14 +402,20 @@ impl UserData for LuaImg {
             },
         );
 
+        // Draw another image onto this one.
+        macro_rules! blit {
+            ($name:expr) => {
         methods.add_method_mut(
-            "img",
+            $name,
             |_,
              _,
              this_res,
              (img, x, y, scale): (Value, Option<Value>, Option<Value>, Option<Value>)| {
                 let this = safe_unwrap!(this_res);
-                this.dirty = true;
+                let (x, y) = (
+                    eval(numop(x), this.width) as i64,
+                    eval(numop(y), this.height) as i64,
+                );
                 // Optional whole-number zoom, nearest-neighbour: a pixel-art
                 // canvas view without drawing every texel as its own rect.
                 let scale = match scale {
@@ -276,6 +424,8 @@ impl UserData for LuaImg {
                     _ => 1,
                 };
                 img.apply_userdata(|limg: &LuaImg| {
+                    let (sw, sh) = (limg.image.width() * scale, limg.image.height() * scale);
+                    this.touch(x, y, x + sw as i64, y + sh as i64);
                     if scale > 1 {
                         let big = image::imageops::resize(
                             &limg.image,
@@ -286,8 +436,8 @@ impl UserData for LuaImg {
                         direct_image(
                             &mut this.image,
                             &big,
-                            numop(x),
-                            numop(y),
+                            LuaResponse::Integer(x),
+                            LuaResponse::Integer(y),
                             this.width,
                             this.height,
                         );
@@ -295,8 +445,8 @@ impl UserData for LuaImg {
                         direct_image(
                             &mut this.image,
                             &limg.image,
-                            numop(x),
-                            numop(y),
+                            LuaResponse::Integer(x),
+                            LuaResponse::Integer(y),
                             this.width,
                             this.height,
                         );
@@ -306,6 +456,9 @@ impl UserData for LuaImg {
                 Ok(())
             },
         );
+            };
+        }
+        blit!("blit");
 
         // Read one pixel back, as an `rrggbbaa` string any colour argument
         // takes; nil outside the image.
@@ -322,7 +475,12 @@ impl UserData for LuaImg {
             "pixel",
             |_, _mc, this_res, (x, y, rgb): (u32, u32, Option<Value>)| {
                 let this = safe_unwrap!(this_res);
-                this.dirty = true;
+                // (direct_pixel pulls a pixel past the edge back onto it)
+                let (cx, cy) = (
+                    x.min(this.width.saturating_sub(1)) as i64,
+                    y.min(this.height.saturating_sub(1)) as i64,
+                );
+                this.touch(cx, cy, cx + 1, cy + 1);
                 let c = match rgb {
                     Some(rgba) => get_color(rgba),
                     _ => vec4(1., 1., 1., 1.),
@@ -335,8 +493,8 @@ impl UserData for LuaImg {
 
         methods.add_method_mut("clr", |_, _mc, this_res, (): ()| {
             let this = safe_unwrap!(this_res);
-            this.dirty = true;
             this.image = RgbaImage::new(this.width, this.height);
+            this.touch_all();
             Ok(())
         });
 
@@ -344,7 +502,7 @@ impl UserData for LuaImg {
             "fill",
             |_, _, this_res, (rgb, map): (Option<Value>, Option<Value>)| {
                 let this = safe_unwrap!(this_res);
-                this.dirty = true;
+                this.touch_all();
                 let c = match rgb {
                     Some(rgba) => get_color(rgba),
                     _ => vec4(1., 1., 1., 1.),

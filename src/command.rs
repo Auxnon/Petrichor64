@@ -5,7 +5,7 @@ use crate::lua_define::SoundSender;
 use crate::root::Core;
 #[cfg(feature = "silt")]
 #[allow(unused_imports)]
-use crate::silt_str::{lstr, TableStr};
+use crate::silt_str::{lstr, LStr, TableStr};
 #[cfg(feature = "audio")]
 use crate::sound::{Envelope, Instrument, Note, Sequence, SoundCommand, Step, WaveType};
 use crate::{
@@ -32,7 +32,7 @@ use silt_lua::{
     gc_arena::{lock::RefLock, Gc, Mutation},
     lua::VM,
     userdata::{UserDataWrapper, WeakWrapper},
-    value::Variadic,
+    value::{ToLua, Variadic},
     Compiler,
 };
 
@@ -858,50 +858,224 @@ function cout(...) end"
     let sender = world_sender.clone();
     lua!(
         "tile",
-        move |_, _, (t, x, y, z, r): (Value, i32, i32, i32, Option<u8>)| {
+        move |_, mc, args: (Value, Value, Value, Value, Value, Value, Value)| {
+            let [t, a, b, c, d, e, f] = spread_point(args);
+            // tile(x, y, z): a number first reads the cell
+            if let Some(x) = tile_int(&t) {
+                let (Some(y), Some(z)) = (tile_int(&a), tile_int(&b)) else {
+                    return Err(make_err("tile: reading a cell takes x, y, z"));
+                };
+                return Ok(match World::get_tile(&sender, x, y, z) {
+                    Some((name, _)) => lstr(mc, name),
+                    None => Value::Nil,
+                });
+            }
+            let clears = match &t {
+                Value::Nil | Value::Bool(false) => true,
+                Value::String(s) => s.to_string().is_empty(),
+                _ => false,
+            };
+            let (Some(x), Some(y), Some(z)) = (tile_int(&a), tile_int(&b), tile_int(&c)) else {
+                // tile(): every tile goes
+                if clears && matches!((&a, &b, &c), (Value::Nil, Value::Nil, Value::Nil)) {
+                    World::clear_tiles(&sender);
+                    return Ok(Value::Integer(0));
+                }
+                return Err(make_err("tile: a place takes x, y, z"));
+            };
+            // tile(nil, x, y, z, w, h, d): a box of cells emptied
+            if clears {
+                if let (Some(w), Some(h), Some(dd)) = (tile_int(&d), tile_int(&e), tile_int(&f)) {
+                    let hole = clear_box(w, h, dd).map_err(|e| make_err(&e))?;
+                    let count = hole.count() as i64;
+                    if count > 0 {
+                        World::place(&sender, std::sync::Arc::new(hole), glam::ivec3(x, y, z));
+                    }
+                    return Ok(Value::Integer(count));
+                }
+            }
+            let ro = tile_int(&d).unwrap_or(0) as u8;
             let tile = match t {
+                Value::Table(region) => {
+                    let batch = tile_batch(&region.borrow(), glam::ivec3(x, y, z), ro)
+                        .map_err(|e| make_err(&e))?;
+                    let count = batch.cells.len() as i64;
+                    if count > 0 {
+                        World::set_tiles(&sender, batch);
+                    }
+                    return Ok(Value::Integer(count));
+                }
+                Value::UserData(ud) => {
+                    let chnk = ud
+                        .borrow()
+                        .downcast_ref::<crate::lua_chnk::LuaChnk, _, _>(|c| Ok(c.data.clone()))
+                        .map_err(|_| make_err("tile: that isn't a tile name, a region or a chnk"))?;
+                    let count = chnk.count() as i64;
+                    if count > 0 {
+                        World::place(&sender, chnk, glam::ivec3(x, y, z));
+                    }
+                    return Ok(Value::Integer(count));
+                }
                 Value::String(s) => s.to_string(),
                 _ => "".to_string(),
             };
-            let ro = match r {
-                Some(i) => i,
-                None => 0,
-            };
 
             World::set_tile(&sender, tile, x, y, z, ro);
-            Ok(1)
+            Ok(Value::Integer(1))
         },
-        "Set a tile within 3d space. Nil asset deletes.",
+        "Set a tile, a region or a chnk; read a cell with tile(x, y, z); clear a box with tile(nil, x, y, z, w, h, d) or everything with tile()",
         "
----@param asset string
+---@alias tilecell string|false|{[1]: string, [2]: integer}
+---@overload fun(x:integer, y:integer, z:integer):string|nil the tile in a cell
+---@overload fun(asset:nil, x:integer, y:integer, z:integer, w:integer, h:integer, d:integer):integer empty a box
+---@overload fun() remove every tile
+---@param asset string|chnk|tilecell[]|tilecell[][]|tilecell[][][]|nil
 ---@param x integer
 ---@param y integer
 ---@param z integer
 ---@param rot integer?
+---@return integer count
 function tile(asset, x, y, z, rot) end"
     );
 
     let sender = world_sender.clone();
+    let bank = rig.clone();
+    // `chnk:save` writes into the game folder: only with file access.
+    let chnk_out = policy.files.is_some().then(|| (bundle_id, main_pitcher.clone()));
     lua!(
-        "dtile",
-        move |_,_, (x, y, z): (Option<i32>, Option<i32>, Option<i32>)| {
-            match (x, y, z) {
-                (xx,yy,zz) => World::drop_chunk(&sender, xx.unwrap_or(0), yy.unwrap_or(0), zz.unwrap_or(0)),
-                (None,None,None) => World::clear_tiles(&sender),
-            }
-            Ok(1)
+        "chnk",
+        move |vm,
+              mc,
+              (a, y, z, w, h, d): (
+            Value,
+            Option<i32>,
+            Option<i32>,
+            Option<i32>,
+            Option<i32>,
+            Option<i32>
+        )| {
+            let chnk = match a {
+                Value::Table(region) => {
+                    let batch = tile_batch(&region.borrow(), glam::IVec3::ZERO, 0)
+                        .map_err(|e| make_err(&e.replace("tile:", "chnk:")))?;
+                    std::sync::Arc::new(
+                        crate::chnk::Chnk::from_batch(&batch)
+                            .map_err(|e| make_err(&format!("chnk: {e}")))?,
+                    )
+                }
+                Value::String(name) => match bank.chunks.get(name.as_str()) {
+                    Some(c) => c,
+                    None => return Ok(Value::Nil),
+                },
+                Value::Integer(_) | Value::Number(_) => {
+                    let x = match a {
+                        Value::Integer(i) => i as i32,
+                        Value::Number(n) => n.floor() as i32,
+                        _ => 0,
+                    };
+                    let (Some(y), Some(z)) = (y, z) else {
+                        return Err(make_err("chnk: a region is x, y, z, w, h, d"));
+                    };
+                    let size = glam::ivec3(w.unwrap_or(1), h.unwrap_or(1), d.unwrap_or(1));
+                    std::sync::Arc::new(
+                        World::grab(&sender, glam::ivec3(x, y, z), size)
+                            .map_err(|e| make_err(&format!("chnk: {e}")))?,
+                    )
+                }
+                _ => {
+                    return Err(make_err(
+                        "chnk: pass a region table, a bundled chunk's name, or x, y, z, w, h, d",
+                    ))
+                }
+            };
+            Ok(vm.create_userdata(
+                mc,
+                crate::lua_chnk::LuaChnk::new(chnk, chnk_out.clone()),
+            ))
         },
-        "Crude deletion of a 16x16x16 chunk. Extremely efficient for large area tile changes. Not including arguments delete all tiles.",
+        "A box of tiles as a value: from a region table, copied out of the world, or a bundled .chunk file by name. tile(chnk, x, y, z) places it",
         "
----@param x? integer
----@param y? integer
----@param z? integer
-function dtile( x, y, z) end"
+---@class chnk
+---@field w integer
+---@field h integer
+---@field d integer
+---@field save fun(self: chnk, path: string): boolean
+---@overload fun(region: table): chnk
+---@overload fun(name: string): chnk?
+---@param x integer
+---@param y integer
+---@param z integer
+---@param w integer?
+---@param h integer?
+---@param d integer?
+---@return chnk
+function chnk(x, y, z, w, h, d) end"
     );
+
+    // Saved data belongs to the cart: an overlay over it gets none.
+    if policy.saves != crate::host::SaveTo::Nowhere && !is_overlay {
+        let slot_of = |slot: &Value| -> Result<String, LuaError> {
+            let name = match slot {
+                Value::Nil => None,
+                Value::String(s) => Some(s.as_str()),
+                _ => return Err(make_err("a slot is a name, or nil for the default one")),
+            };
+            crate::stow::slot_name(name).map_err(|e| make_err(&e))
+        };
+        let saves = rig.clone();
+        let pitcher = main_pitcher.clone();
+        lua!(
+            "stow",
+            move |_, _, (slot, value): (Value, Value)| {
+                let slot = slot_of(&slot)?;
+                let data = match &value {
+                    Value::Nil => None,
+                    v => Some(std::sync::Arc::new(
+                        crate::stow::encode(v).map_err(|e| make_err(&format!("stow: {e}")))?,
+                    )),
+                };
+                saves.saves.set(&slot, data.clone());
+                lua_err!(pitcher.send((bundle_id, MainCommmand::Stow(slot, data))));
+                Ok(true)
+            },
+            "Save a value (numbers, strings, booleans, vectors, chnks, tables of those) under a slot name, kept between runs. Nil empties the slot",
+            "
+---@param slot string?
+---@param value any
+---@return boolean
+function stow(slot, value) end"
+        );
+
+        let saves = rig.clone();
+        let chnk_out = policy.files.is_some().then(|| (bundle_id, main_pitcher.clone()));
+        let pull_loggy = loggy.clone();
+        lua!(
+            "pull",
+            move |vm, mc, slot: Value| {
+                let slot = slot_of(&slot)?;
+                let Some(data) = saves.saves.get(&slot) else {
+                    return Ok(Value::Nil);
+                };
+                let wrap = |c| crate::lua_chnk::LuaChnk::new(c, chnk_out.clone());
+                match crate::stow::decode(vm, mc, &data, &wrap) {
+                    Ok(v) => Ok(v),
+                    Err(e) => {
+                        let _ = pull_loggy.send((LogType::IoError, format!("pull {slot}: {e}")));
+                        Ok(Value::Nil)
+                    }
+                }
+            },
+            "Get back what stow saved under a slot name, or nil",
+            "
+---@param slot string?
+---@return any
+function pull(slot) end"
+        );
+    }
 
     let pitcher = main_pitcher.clone();
     lua!(
-        "tileset",
+        "tset",
         move |_, _, (name, tiles, opts): (String, Option<Value>, Option<Value>)| {
             let tiles = match tiles {
                 Some(Value::Table(t)) => t
@@ -933,7 +1107,7 @@ function dtile( x, y, z) end"
                             (Some(c), Value::String(m)) => pieces.push((c, m.to_string())),
                             _ => {
                                 return Err(make_err(&format!(
-                                    "tileset {}: a piece is [case] = \"model\", case as 8 corner bits like \"1111 0000\" or 0..255",
+                                    "tset {}: a piece is [case] = \"model\", case as 8 corner bits like \"1111 0000\" or 0..255",
                                     name
                                 )))
                             }
@@ -957,63 +1131,9 @@ function dtile( x, y, z) end"
 ---@param name string
 ---@param tiles string[]|nil
 ---@param opts {look?: 'block'|'smooth', pieces?: table<string|integer, string>}?
-function tileset(name, tiles, opts) end"
+function tset(name, tiles, opts) end"
     );
 
-    // MARK
-    // BLUE TODO this function is expensive? if called twice in one cycle it ruins key press checks??
-    let sender = world_sender.clone();
-    lua!(
-        "istile",
-        move |_, _, (x, y, z): (i32, i32, i32)| { Ok(World::is_tile(&sender, x, y, z)) },
-        "Check if a tile is present at a given location",
-        "
----@param x integer 
----@param y integer
----@param z integer
----@return boolean
-function istile(x, y, z) end"
-    );
-
-    let sender = world_sender.clone();
-    lua!(
-        "gtile",
-        move |_, mc, (x, y, z): (i32, i32, i32)| {
-            let t = World::get_tile(&sender, x, y, z);
-            Ok(lstr(
-                mc,
-                match t {
-                    Some(s) => s.0,
-                    None => "".to_string(),
-                },
-            ))
-        },
-        "Return the asset name of the tile at a given location",
-        "
----@param x integer 
----@param y integer
----@param z integer
----@return string
-function gtile(x, y, z) end"
-    );
-    let sender = world_sender.clone();
-    lua!(
-        "ftile",
-        move |l, mc, (t, x, y, z, dx, dy, dz): (String, i32, i32, i32, i32, i32, i32)| {
-            let tt = if t.len() == 0 { None } else { Some(t) };
-            match World::first_tile(&sender, tt, x, y, z, dx, dy, dz, 100) {
-                Some(v) => Ok(l.table_from_array(mc, vec![v[0], v[1], v[2]])),
-                None => Ok(l.new_table(mc)),
-            }
-        },
-        "Find first occurence of a tile in a given direction",
-        "
----@param x integer 
----@param y integer
----@param z integer
----@return string
-function gtile(x, y, z) end"
-    );
 
     let pitcher = main_pitcher.clone();
     lua!(
@@ -1755,6 +1875,51 @@ function hit.cell(id) end",
 ---@param id integer
 ---@return table[]
 function hit.grid(id) end",
+        &mut hit
+    );
+
+    let sender = world_sender.clone();
+    lua_lib!(
+        "ray",
+        move |vm, mc, (name, a, b, c, d, e, f): (Value, Value, Value, Value, Value, Value, Value)| {
+            let name = match name {
+                Value::String(s) if !s.to_string().is_empty() => Some(s.to_string()),
+                _ => None,
+            };
+            // the start, then the direction: each is one value (an entity or
+            // a vector) or three numbers
+            let args = [a, b, c, d, e, f];
+            let (from, used) = match point_arg(&args, true) {
+                Some(p) => p,
+                None => return Err(static_err(
+                    "hit.ray needs a start: x, y, z, a vector or an entity",
+                )),
+            };
+            let (dir, _) = match point_arg(&args[used..], false) {
+                Some(p) => p,
+                None => return Err(static_err(
+                    "hit.ray needs a direction: dx, dy, dz or a vector",
+                )),
+            };
+            let found = if dir.fract() == glam::DVec3::ZERO {
+                // whole numbers: step cell to cell by that much
+                let (p, s) = (from.floor().as_ivec3(), dir.as_ivec3());
+                World::first_tile(&sender, name, p.x, p.y, p.z, s.x, s.y, s.z, 100)
+            } else {
+                World::ray_tile(&sender, name, from, dir, 100)
+            };
+            Ok(match found {
+                Some(v) => cell_value(v),
+                None => Value::Nil,
+            })
+        },
+        "The first tile within 100 cells along a direction from a point: a vec3 or nil. A name looks for that tile only. The start is x, y, z, a vector or an entity; the direction dx, dy, dz or a vector",
+        "
+---@param name string|nil the tile to look for, nil for the first empty cell
+---@param from number|number[]|vec3|entity x, or the whole start as one value
+---@param ... number|number[]|vec3 y, z if the start was numbers, then dx, dy, dz or one vector
+---@return vec3|nil
+function hit.ray(name, from, ...) end",
         &mut hit
     );
 
@@ -2675,75 +2840,68 @@ function instr(id, spec, cfg) end"
     );
 
     let pitcher = main_pitcher.clone();
+    let gui = gui_in.clone();
+    let tex_rig = rig.clone();
     lua!(
         "tex",
-        move |_, _, (name, im): (String, Value)| {
-            if let Value::UserData(ud) = im {
-                ud.borrow().downcast_ref::<LuaImg, _, _>(|limg| {
-                    // Fire and forget, on every target (wasm always did: its VM
-                    // can't block on the main thread). Commands arrive in order, so
-                    // a mod() or make() after this already sees the texture; the
-                    // reply slot is buffered so the main thread never waits either.
-                    let (tx, _rx) = std::sync::mpsc::sync_channel::<()>(1);
-                    lua_err!(pitcher.send((
-                        bundle_id,
-                        MainCommmand::SetImg(name, limg.image.clone(), tx),
-                    )));
-                    Ok(())
-                })?;
-            };
-
-            Ok(())
+        move |vm, mc, (a, im): (Value, Value)| {
+            match (a, im) {
+                // tex('name'): the image of a loaded texture
+                (Value::String(name), Value::Nil) => {
+                    let letters = gui.borrow().letters.clone();
+                    let limg = fetch_tex_image(&pitcher, bundle_id, name.to_string(), letters, &tex_rig.textures);
+                    Ok(vm.create_userdata(mc, limg))
+                }
+                // tex('name', image)
+                (Value::String(name), Value::UserData(ud)) => {
+                    ud.borrow().downcast_ref::<LuaImg, _, _>(|limg| {
+                        push_tex(&pitcher, bundle_id, &name.to_string(), limg, &tex_rig.textures)
+                    })?;
+                    Ok(Value::Nil)
+                }
+                // tex(image): back under the name it carries
+                (Value::UserData(ud), Value::Nil) => {
+                    ud.borrow().downcast_ref::<LuaImg, _, _>(|limg| match &limg.name {
+                        Some(name) => push_tex(&pitcher, bundle_id, name, limg, &tex_rig.textures),
+                        None => Err(make_err(
+                            "tex: this image has no name, pass one: tex('name', image)",
+                        )),
+                    })?;
+                    Ok(Value::Nil)
+                }
+                // tex('name', <not an image>) has always done nothing
+                (Value::String(_), _) => Ok(Value::Nil),
+                _ => Err(make_err(
+                    "tex: pass 'name', image to set, 'name' to get, or a named image",
+                )),
+            }
         },
-        "Sets image data as a texture",
+        "Set an image as a texture, or get a texture's image",
         "
----@param asset string
----@param im image
+---@param asset string|image a texture name, or an image that has one
+---@param im? image without it, the texture's image is returned
+---@return image|nil
 function tex(asset, im) end"
     );
 
-    // vm.create_userdata(mc, data)
     let pitcher = main_pitcher.clone();
+    let gui = gui_in.clone();
+    let tex_rig = rig.clone();
     lua!(
-        "gimg",
-        move |vm, mc, name: String| {
-            let (tx, rx) = std::sync::mpsc::sync_channel::<(u32, u32, RgbaImage)>(0);
-            let limg = match pitcher.send((bundle_id, MainCommmand::GetImg(name, tx))) {
-                Ok(_o) => match rx.recv() {
-                    Ok((w, h, im)) => {
-                        let lua_img =
-                            LuaImg::new(bundle_id, im, w, h, gui.borrow().letters.clone());
-                        lua_img
-                    }
-                    _ => LuaImg::empty(),
-                },
-                _ => LuaImg::empty(),
-            };
+        "img",
+        move |vm, mc, (a, b, c, d): (Value, Value, Value, Value)| {
+            let letters = gui.borrow().letters.clone();
+            let limg = new_img(&tex_rig.textures, &pitcher, bundle_id, letters, a, b, c, d)?;
             Ok(vm.create_userdata(mc, limg))
         },
-        "Get image buffer userdata for editing or drawing",
+        "Create an image, optionally filled, optionally registered as a texture",
         "
----@param asset string  
----@return image
-function gimg(asset) end"
-    );
-    let gui = gui_in.clone();
-
-    lua!(
-        "nimg",
-        move |vm, mc, (w, h): (u32, u32)| {
-            let im = GuiMorsel::new_image(w, h);
-            let lua_img = LuaImg::new(bundle_id, im, w, h, gui.borrow().letters.clone());
-            // let ud = lua_img_constructor(lua_img);
-
-            Ok(vm.create_userdata(mc, lua_img))
-        },
-        "Create new image buffer userdata, does not set as asset",
-        "
+---@overload fun(name:string, w:integer, h:integer, color?:color):image
 ---@param w integer
 ---@param h integer
+---@param color? color
 ---@return image
-function nimg(w, h) end"
+function img(w, h, color) end"
     );
 
     let pitcher = main_pitcher.clone();
@@ -2755,14 +2913,18 @@ function nimg(w, h) end"
             "mod",
             move |vm,mc, (asset, tval): (String, Value)| {
                 // The reply slot is buffered and nobody waits on it: commands from this
-                // thread reach the main thread in order, so a `make()` or `gmod()` after
+                // thread reach the main thread in order, so a `make()` or `mod('search')` after
                 // this already sees the model. Waiting for the ack used to cost a whole
                 // main-loop pass per call, which capped a tool rebuilding a mesh every
                 // frame at a fraction of the frame rate.
                 let (tx, _rx) = std::sync::mpsc::sync_channel::<u8>(1);
+                // mod('search'): no data, so list the models whose names start with it
+                if let Value::Nil = tval {
+                    return list_models(&pitcher, bundle_id, asset, None).to_lua(vm, mc);
+                }
                 let t=if let Value::Table(t)=tval{t.borrow()}else{return 
 
-                                Err(static_err("expecting table for param 2"));};
+                                Err(static_err("mod: pass 'name', data to set, or 'search' to list"));};
                 // Name the model to this app's tiles now, on the channel tile()
                 // uses: the model itself reaches the main thread later, and a
                 // tile() placed in between found no model by that name and drew
@@ -2973,35 +3135,13 @@ function nimg(w, h) end"
                 }
 
             },
-            "insert model data into an asset <name:string, {v=[float,float,float][],i=int[],u=[float,float][]}>",
+            "Set model data as an asset, or list the models matching a search",
             "
----@param asset string
----@param t model_data
----@return string stating what mode the model was built in
+---@param asset string a model name, or a search when there is no data
+---@param t? model_data
+---@return string|string[] the mode the model was built in, or the matching names
 function mod(asset, t) end"
         );
-
-    let pitcher = main_pitcher.clone();
-    lua!(
-        "gmod",
-        move |_, mc, (model, bundle): (Option<String>, Option<u8>)| {
-            let (tx, rx) = sync_channel::<Vec<String>>(0);
-            lua_err!(pitcher.send((
-                bundle_id,
-                MainCommmand::ListModel(model.unwrap_or("".to_string()), bundle, tx),
-            )));
-            match rx.recv() {
-                Ok(d) => Ok(d.into_iter().map(|s| lstr(mc, s)).collect::<Vec<Value>>()),
-                _ => Ok(vec![]),
-            }
-        },
-        "List models by search",
-        "
----@param model string  
----@param bundle integer?
----@return string[]
-function lmod(model, bundle) end"
-    );
 
     // Lay a mesh flat onto an image: the paint overlay's NEW uses the same
     // layout. Vertices on chart borders are split, so the result has its own
@@ -4370,7 +4510,7 @@ function app.close() end",
         rrect = function(...) gui:rrect(...) end
         line = function(...) gui:line(...) end
         text = function(...) gui:text(...) end
-        img = function(...) gui:img(...) end
+        blit = function(...) gui:blit(...) end
         clr = function(...) gui:clr(...) end
         pixel = function(...) gui:pixel(...) end
         main = function() end
@@ -4381,6 +4521,172 @@ function app.close() end",
     )?;
 
     Ok(())
+}
+
+/// The image of a loaded texture, carrying its name (`tex('name')`, `gimg`).
+/// The web worker can't wait on the main thread, so there it comes from the
+/// worker's own copy (`texture::Mirror`). An empty, nameless 1x1 image if
+/// that has no such texture, or the main thread doesn't answer.
+fn fetch_tex_image(
+    pitcher: &Sender<MainPacket>,
+    bundle_id: u8,
+    name: String,
+    letters: std::sync::Arc<RgbaImage>,
+    mirror: &crate::texture::Mirror,
+) -> LuaImg {
+    if mirror.on() {
+        // (the web worker: answered from its own copy of the textures)
+        return match mirror.get(&name) {
+            Some(im) => {
+                let (w, h) = im.dimensions();
+                let limg = LuaImg::new(bundle_id, im, w, h, letters).named(name.clone());
+                limg.sent_as(&name);
+                limg
+            }
+            // not a texture: an image with no name, so tex(image) can't
+            // put this blank anywhere
+            None => LuaImg::empty(),
+        };
+    }
+    let (tx, rx) = sync_channel::<(u32, u32, RgbaImage)>(0);
+    match pitcher.send((bundle_id, MainCommmand::GetImg(name.clone(), tx))) {
+        Ok(_) => match rx.recv() {
+            Ok((w, h, im)) => {
+                let limg = LuaImg::new(bundle_id, im, w, h, letters).named(name.clone());
+                // it is the texture, pixel for pixel: only edits need sending
+                limg.sent_as(&name);
+                limg
+            }
+            // No answer: an image with no name, so a tex(image) can't put
+            // this blank over the real texture.
+            _ => LuaImg::empty(),
+        },
+        _ => LuaImg::empty(),
+    }
+}
+
+/// Send an image to the main thread as the texture `name`. Fire and forget, on
+/// every target (wasm always did: its VM can't block on the main thread).
+/// Commands arrive in order, so a mod() or make() after this already sees the
+/// texture; the reply slot is buffered so the main thread never waits either.
+///
+/// An image sent under its own name only sends the box drawn in since it last
+/// went (`LuaImg::pending`), and nothing at all if nothing was drawn.
+fn push_tex(
+    pitcher: &Sender<MainPacket>,
+    bundle_id: u8,
+    name: &str,
+    limg: &LuaImg,
+    mirror: &crate::texture::Mirror,
+) -> Result<(), LuaError> {
+    let command = match limg.pending(name) {
+        crate::lua_img::Pending::Nothing => return Ok(()),
+        crate::lua_img::Pending::Part(r) => {
+            let part = limg.part(r);
+            if mirror.on() {
+                mirror.patch(name, r[0], r[1], &part);
+            }
+            MainCommmand::SetImgPart(name.to_string(), r[0], r[1], part)
+        }
+        crate::lua_img::Pending::Whole => {
+            if mirror.on() {
+                mirror.set(name, &limg.image);
+            }
+            let (tx, _rx) = sync_channel::<()>(1);
+            MainCommmand::SetImg(name.to_string(), limg.image.clone(), tx)
+        }
+    };
+    pitcher
+        .send((bundle_id, command))
+        .map_err(|e| make_err(&e.to_string()))?;
+    limg.sent_as(name);
+    Ok(())
+}
+
+/// `img(w, h, color?)` or `img('name', w, h, color?)`. The colour is whatever
+/// an image's `fill` takes; with a name the image is also sent as that texture.
+fn new_img<'gc>(
+    mirror: &crate::texture::Mirror,
+    pitcher: &Sender<MainPacket>,
+    bundle_id: u8,
+    letters: std::sync::Arc<RgbaImage>,
+    a: Value<'gc>,
+    b: Value<'gc>,
+    c: Value<'gc>,
+    d: Value<'gc>,
+) -> Result<LuaImg, LuaError> {
+    let (name, w, h, color) = match a {
+        Value::String(n) => (Some(n.to_string()), b, c, d),
+        _ => (None, a, b, c),
+    };
+    let (Some(w), Some(h)) = (img_dim(&w), img_dim(&h)) else {
+        return Err(make_err(match name {
+            Some(_) => "img: a size is needed: img('name', w, h). tex('name') gets a texture's image",
+            None => "img: pass w, h or 'name', w, h, then an optional colour",
+        }));
+    };
+    let mut im = GuiMorsel::new_image(w, h);
+    if !matches!(color, Value::Nil) {
+        crate::gui::direct_fill(&mut im, w, h, crate::lua_img::get_color(color), None);
+    }
+    let mut limg = LuaImg::new(bundle_id, im, w, h, letters);
+    if let Some(name) = name {
+        limg = limg.named(name.clone());
+        push_tex(pitcher, bundle_id, &name, &limg, mirror)?;
+    }
+    Ok(limg)
+}
+
+/// A whole number from a tile argument (a float is floored).
+fn tile_int(v: &Value) -> Option<i32> {
+    match v {
+        Value::Integer(i) => Some((*i).clamp(i32::MIN as i64, i32::MAX as i64) as i32),
+        Value::Number(f) if f.is_finite() => Some(f.floor() as i32),
+        _ => None,
+    }
+}
+
+/// A `w` x `h` x `d` chunk of nothing but cells to empty, for
+/// `tile(nil, x, y, z, w, h, d)`: one run, whatever its size.
+pub(crate) fn clear_box(w: i32, h: i32, d: i32) -> Result<crate::chnk::Chnk, String> {
+    if w <= 0 || h <= 0 || d <= 0 {
+        return Ok(crate::chnk::Chnk::default());
+    }
+    let cells = w as u64 * h as u64 * d as u64;
+    if cells > crate::chnk::MAX_CELLS {
+        return Err(format!("tile: a box of {cells} cells is too big to clear at once"));
+    }
+    Ok(crate::chnk::Chnk {
+        size: glam::ivec3(w, h, d),
+        names: vec![],
+        runs: vec![crate::chnk::Run { len: cells as u32, cell: crate::chnk::CLEAR, rot: 0 }],
+    })
+}
+
+/// A whole, non-negative image dimension.
+fn img_dim(v: &Value) -> Option<u32> {
+    match v {
+        Value::Integer(i) if *i >= 0 && *i <= u32::MAX as i64 => Some(*i as u32),
+        Value::Number(f) if *f >= 0. && *f <= u32::MAX as f64 => Some(f.floor() as u32),
+        _ => None,
+    }
+}
+
+/// Model names starting with `search` (`mod('search')`, `gmod`).
+fn list_models(
+    pitcher: &Sender<MainPacket>,
+    bundle_id: u8,
+    search: String,
+    bundle: Option<u8>,
+) -> Vec<LStr> {
+    let (tx, rx) = sync_channel::<Vec<String>>(0);
+    if pitcher
+        .send((bundle_id, MainCommmand::ListModel(search, bundle, tx)))
+        .is_err()
+    {
+        return vec![];
+    }
+    rx.recv().unwrap_or_default().into_iter().map(LStr).collect()
 }
 
 /** Error dumping helper */
@@ -4692,6 +4998,15 @@ async fn async_load_app(
         "loading from script".on_green(),
         game_path_in.unwrap_or("~")
     );
+    // Saved data is the cart's own: not an overlay's, nor an app loaded
+    // beside it. A reload keeps the folder it has.
+    let overlay = as_overlay
+        || bundle_in
+            .and_then(|b| core.bundle_manager.bundles.get(&b))
+            .is_some_and(|b| b.overlay);
+    if !overlay && bundle_relations.is_none() && (bundle_in.is_none() || core.save_dir.is_none()) {
+        core.open_saves(game_path_in);
+    }
     let bundle = match bundle_in {
         Some(b) => {
             let bun = core.bundle_manager.bundles.get_mut(&b).unwrap();
@@ -5198,6 +5513,8 @@ pub type NumCouple = (bool, f32);
 pub enum MainCommmand {
     GetImg(String, SyncSender<(u32, u32, RgbaImage)>),
     SetImg(String, RgbaImage, SyncSender<()>),
+    /// A box of an existing texture: name, where in the texture, the pixels.
+    SetImgPart(String, u32, u32, RgbaImage),
     /// (pos, rot, ortho half-height: 0 is perspective)
     Cam(Option<glam::Vec3>, Option<glam::Vec2>, Option<f32>),
     /// The one light `lum{}` sets — (dir, sun rgb, flat ambient, sky rgb,
@@ -5269,7 +5586,7 @@ pub enum MainCommmand {
     Load(String),
     Subload(String, bool),
     WorldSync(Vec<Chunk>, bool),
-    /// `tileset(...)`: tiles that mesh together on the dual grid.
+    /// `tset(...)`: tiles that mesh together on the dual grid.
     Tileset(crate::tileset::TilesetDef),
     /// Microphone capture. `Some(id)` starts a capture of `secs` seconds into
     /// sample slot `id`, replying whether it actually started (false = no input
@@ -5282,6 +5599,10 @@ pub enum MainCommmand {
     Stats(),
     Read(String, SyncSender<Option<String>>),
     Write(String, String, SyncSender<bool>),
+    /// `chnk:save(path)`: a binary file into the game folder.
+    WriteBytes(String, Vec<u8>, SyncSender<bool>),
+    /// `stow(slot, value)`: the slot's bytes to keep, or `None` to forget it.
+    Stow(String, Option<std::sync::Arc<Vec<u8>>>),
     /// `glb(path, data)`: path, mesh, and the textures to embed — one, or
     /// one per `tex` index of the mesh, baked into a single image.
     GlbWrite(
@@ -5365,8 +5686,10 @@ impl MainCommmand {
         match self {
             MainCommmand::Read(..)
             | MainCommmand::Write(..)
+            | MainCommmand::WriteBytes(..)
             | MainCommmand::GlbRead(..)
             | MainCommmand::GlbWrite(..) => policy.files.is_some(),
+            MainCommmand::Stow(..) => policy.saves != crate::host::SaveTo::Nowhere,
             MainCommmand::Copy(_) => policy.clipboard,
             // What's chosen comes back as a drop, which only loads a cart.
             MainCommmand::Open => policy.load_apps,
@@ -5579,6 +5902,17 @@ pub fn main_command_to_host(cmd: MainCommmand) -> Option<crate::worker_protocol:
             let (w, h) = img.dimensions();
             Some(VmToHost::SetImg {
                 name,
+                w,
+                h,
+                px: img.into_raw(),
+            })
+        }
+        MainCommmand::SetImgPart(name, x, y, img) => {
+            let (w, h) = img.dimensions();
+            Some(VmToHost::SetImgPart {
+                name,
+                x,
+                y,
                 w,
                 h,
                 px: img.into_raw(),
@@ -5821,6 +6155,60 @@ where
             Some(out)
         }
         v => Some(vec![R::from_lua(&v, vm, mc).unwrap_or_default()]),
+    }
+}
+
+/// A cell as the `vec3` the tile natives hand back (and take).
+pub(crate) fn cell_value<'v>(c: [i32; 3]) -> Value<'v> {
+    Value::Vec3(silt_lua::Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32))
+}
+
+/// `tile`'s arguments with a `vec3` position written out as x, y, z: the
+/// vector may be the first argument (a read) or the second (a place), and
+/// what followed it moves along.
+pub(crate) fn spread_point<'v>(
+    (t, a, b, c, d, e, f): (Value<'v>, Value<'v>, Value<'v>, Value<'v>, Value<'v>, Value<'v>, Value<'v>),
+) -> [Value<'v>; 7] {
+    let n = |v: f32| Value::Number(v as f64);
+    match (&t, &a) {
+        (Value::Vec3(p), _) => [n(p.x), n(p.y), n(p.z), a, b, c, d],
+        (_, Value::Vec3(p)) => [t, n(p.x), n(p.y), n(p.z), b, c, d],
+        _ => [t, a, b, c, d, e, f],
+    }
+}
+
+/// One point from the front of `args`, and how many of them it took: a
+/// `vec3`, an `{x, y, z}` table or (if `ent`) an entity's position take one,
+/// three numbers take three.
+pub(crate) fn point_arg(args: &[Value], ent: bool) -> Option<(glam::DVec3, usize)> {
+    let num = |v: &Value| match v {
+        Value::Integer(n) => Some(*n as f64),
+        Value::Number(n) => Some(*n),
+        _ => None,
+    };
+    match args.first()? {
+        #[cfg(feature = "silt")]
+        Value::Vec3(p) => Some((glam::dvec3(p.x as f64, p.y as f64, p.z as f64), 1)),
+        Value::Table(t) => {
+            let t = t.borrow();
+            Some((
+                glam::dvec3(
+                    num(t.getn(1)?)?,
+                    num(t.getn(2)?)?,
+                    t.getn(3).and_then(num).unwrap_or(0.),
+                ),
+                1,
+            ))
+        }
+        Value::UserData(u) if ent => u
+            .borrow()
+            .downcast_get::<LuaEnt, _, _>(|e| Ok(glam::dvec3(e.x, e.y, e.z)))
+            .ok()
+            .map(|p| (p, 1)),
+        v => Some((
+            glam::dvec3(num(v)?, num(args.get(1)?)?, num(args.get(2)?)?),
+            3,
+        )),
     }
 }
 
@@ -6243,6 +6631,108 @@ fn convert_quads(q: Vec<[f32; 3]>) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2
     (vec, norms, uv, ind)
 }
 
+/// One cell of a table handed to `tile`: a name, or `{name, rot}`.
+fn tile_cell<'a, 'v>(v: &'a Value<'v>, rot: u8) -> Option<(&'a str, u8)> {
+    match v {
+        Value::String(s) => Some((s.as_str(), rot)),
+        _ => None,
+    }
+}
+
+/// `{name, rot}`: told from a row by the number in second place.
+fn tile_cell_pair<'v>(t: &Table<'v>) -> Option<u8> {
+    match (t.getn(1), t.getn(2)) {
+        (Some(Value::String(_)), Some(Value::Integer(r))) => Some(*r as u8),
+        (Some(Value::String(_)), Some(Value::Number(r))) => Some(*r as u8),
+        _ => None,
+    }
+}
+
+/// How deeply a region nests: 1 for a row of cells, 2 for rows, 3 for
+/// layers of rows. Follows the first entry that says anything.
+fn tile_depth<'v>(t: &Table<'v>) -> usize {
+    for (_, v) in t.iter() {
+        match v {
+            Value::String(_) => return 1,
+            Value::Table(inner) => {
+                let inner = inner.borrow();
+                if tile_cell_pair(&inner).is_some() {
+                    return 1;
+                }
+                return 1 + tile_depth(&inner);
+            }
+            _ => {}
+        }
+    }
+    1
+}
+
+/// The table form of `tile`: a row of cells runs along x, a table of rows
+/// adds y, a table of those adds z, each counted from `origin` at index 1.
+/// Indices needn't be contiguous: a missing or `false` cell is left as it is.
+/// `""` clears a cell.
+pub(crate) fn tile_batch<'v>(
+    root: &Table<'v>,
+    origin: glam::IVec3,
+    rot: u8,
+) -> Result<crate::tile::TileBatch, String> {
+    fn walk<'v>(
+        t: &Table<'v>,
+        depth: usize,
+        at: glam::IVec3,
+        rot: u8,
+        out: &mut crate::tile::TileBatch,
+    ) -> Result<(), String> {
+        for (k, v) in t.iter() {
+            let Value::Integer(i) = k else { continue };
+            let Ok(i) = i32::try_from(i - 1) else { continue };
+            let mut pos = at;
+            // depth 1 walks x, 2 walks y, 3 walks z
+            pos[depth - 1] = pos[depth - 1].wrapping_add(i);
+            if depth > 1 {
+                match v {
+                    Value::Table(inner) => walk(&inner.borrow(), depth - 1, pos, rot, out)?,
+                    Value::Nil | Value::Bool(false) => {}
+                    _ => return Err("tile: the rows of a region must nest evenly".to_string()),
+                }
+                continue;
+            }
+            let pair;
+            let cell = match v {
+                Value::Table(inner) => {
+                    pair = inner.borrow();
+                    match (tile_cell_pair(&pair), pair.getn(1)) {
+                        (Some(r), Some(name)) => tile_cell(name, r),
+                        _ => {
+                            return Err(
+                                "tile: a region nests at most 3 deep, as layers[z][y][x]"
+                                    .to_string(),
+                            )
+                        }
+                    }
+                }
+                Value::Nil | Value::Bool(false) => continue,
+                other => tile_cell(other, rot),
+            };
+            let Some((name, r)) = cell else {
+                return Err("tile: a cell is a name, {name, rot}, or false to skip".to_string());
+            };
+            let Some(name) = out.name(name) else {
+                return Err("tile: too many different tiles in one region".to_string());
+            };
+            out.cells.push((name, r, pos));
+        }
+        Ok(())
+    }
+    let depth = tile_depth(root);
+    if depth > 3 {
+        return Err("tile: a region nests at most 3 deep, as layers[z][y][x]".to_string());
+    }
+    let mut out = crate::tile::TileBatch::default();
+    walk(root, depth, origin, rot, &mut out)?;
+    Ok(out)
+}
+
 fn make_err(s: &str) -> LuaError {
     // LuaError:::from(Value::String(piccolo::String::from(s.to_string())))
     // make_static(s)
@@ -6437,6 +6927,7 @@ mod policy_tests {
         let cases: Vec<MainCommmand> = vec![
             MainCommmand::Read("a".into(), rtx),
             MainCommmand::Write("a".into(), "b".into(), tx.clone()),
+            MainCommmand::WriteBytes("a".into(), vec![], tx.clone()),
             MainCommmand::Copy("x".into()),
             MainCommmand::Subload("x".into(), false),
             MainCommmand::Quit(1),
@@ -6448,11 +6939,260 @@ mod policy_tests {
         }
         assert!(MainCommmand::Quit(0).allowed_by(&sandbox));
         assert!(MainCommmand::Reload().allowed_by(&sandbox));
+        // a sandbox still saves: its host keeps the slots
+        assert!(MainCommmand::Stow("s".into(), None).allowed_by(&sandbox));
+        let unsaved = Policy {
+            saves: crate::host::SaveTo::Nowhere,
+            ..Policy::open()
+        };
+        assert!(!MainCommmand::Stow("s".into(), None).allowed_by(&unsaved));
         let muted = Policy {
             audio: false,
             ..Policy::open()
         };
         assert!(!MainCommmand::MicRecord(Some(1), 1.0, tx.clone()).allowed_by(&muted));
         assert!(MainCommmand::MicRecord(None, 1.0, tx).allowed_by(&muted));
+    }
+}
+
+/// `gimg`, `nimg` and `gmod` folded into `tex`, `img` and `mod`: the forms
+/// that need no main thread to answer (the rest are in `tests/host.rs`).
+#[cfg(all(test, feature = "silt", not(target_arch = "wasm32")))]
+mod rename_tests {
+    use super::*;
+    use crate::host::Policy;
+
+    /// Run `code` in a VM of its own: what it returned or how it failed, the
+    /// commands it sent the main thread, and what it logged.
+    fn run(code: &str) -> (Result<LuaResponse, String>, Vec<MainCommmand>, Vec<String>) {
+        run_on(crate::skeleton::Rig::new(), code)
+    }
+
+    fn run_on(
+        rig: std::sync::Arc<crate::skeleton::Rig>,
+        code: &str,
+    ) -> (Result<LuaResponse, String>, Vec<MainCommmand>, Vec<String>) {
+        let letters = crate::gui::Gui::letter_init(&mut crate::log::Loggy::new());
+        let gui = Rc::new(RefCell::new(GuiMorsel::new(letters, [1, 1])));
+        let (pitcher, catcher) = std::sync::mpsc::channel::<MainPacket>();
+        let (loggy, loggy_rx) = std::sync::mpsc::channel::<(LogType, String)>();
+        let (world, _world_rx) =
+            std::sync::mpsc::channel::<(TileCommand, SyncSender<TileResponse>)>();
+        #[cfg(feature = "audio")]
+        let (singer, _singer_rx) = std::sync::mpsc::channel::<SoundCommand>();
+        let mut lua = silt_lua::Lua::new_with_standard();
+        let out = lua.enter::<_, Result<LuaResponse, String>>(|vm, mc| {
+            init_lua_sys(
+                vm,
+                mc,
+                0,
+                false,
+                &Policy::open(),
+                Default::default(),
+                pitcher.clone(),
+                world.clone(),
+                Rc::clone(&gui),
+                #[cfg(feature = "audio")]
+                singer.clone(),
+                Rc::new(RefCell::new([false; 256])),
+                Rc::new(RefCell::new([false; 256])),
+                Rc::new(RefCell::new([0f32; crate::types::MICE_LEN])),
+                Rc::new(RefCell::new(Pad::new())),
+                Rc::new(Mutex::new(2u64)),
+                loggy.clone(),
+                LocalPool::new(),
+                rig.clone(),
+            )
+            .map_err(|e| format!("{e:?}"))?;
+            vm.build_and_run(mc, Some("test"), code, &mut Compiler::new())
+                .map_err(|e| format!("{e:?}"))
+        });
+        let sent = catcher.try_iter().map(|(_, c)| c).collect();
+        let logged = loggy_rx.try_iter().map(|(_, s)| s).collect();
+        (out, sent, logged)
+    }
+
+    fn string(code: &str) -> String {
+        match run(code).0 {
+            Ok(LuaResponse::String(s)) => s,
+            other => panic!("{code} gave {other:?}"),
+        }
+    }
+
+    /// The textures a run sent: name, size, first pixel.
+    fn textures(sent: &[MainCommmand]) -> Vec<(String, u32, u32, [u8; 4])> {
+        sent.iter()
+            .filter_map(|c| match c {
+                MainCommmand::SetImg(n, im, _) => {
+                    Some((n.clone(), im.width(), im.height(), im.get_pixel(0, 0).0))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn img_makes_blank_and_filled_images() {
+        assert_eq!(
+            string("local a = img(3, 5) local p = a:get(1, 1) return a.w .. 'x' .. a.h .. ' ' .. p"),
+            "3x5 00000000"
+        );
+        assert_eq!(
+            string("local a = img(2, 2, 'F00') local p = a:get(1, 1) return p"),
+            "ff0000ff"
+        );
+        // the table form `fill` takes
+        assert_eq!(
+            string("local a = img(2, 2, { 0, 0, 255 }) local p = a:get(0, 0) return p"),
+            "0000ffff"
+        );
+        // neither sends anything: they aren't textures
+        let (out, sent, _) = run("local a = img(2, 2, 'F00') return 1");
+        assert!(out.is_ok(), "{out:?}");
+        assert!(textures(&sent).is_empty());
+    }
+
+    #[test]
+    fn img_with_a_name_is_a_texture_and_tex_writes_it_back() {
+        let (out, sent, _) = run(
+            "local a = img('red', 4, 2, 'F00') a:fill('00F') tex(a) tex('other', a) return a.w",
+        );
+        assert!(out.is_ok(), "{out:?}");
+        assert_eq!(
+            textures(&sent),
+            vec![
+                ("red".to_string(), 4, 2, [255, 0, 0, 255]),
+                ("red".to_string(), 4, 2, [0, 0, 255, 255]),
+                ("other".to_string(), 4, 2, [0, 0, 255, 255]),
+            ]
+        );
+        // without a colour it is registered blank
+        let (_, sent, _) = run("local a = img('clear', 2, 2) return 1");
+        assert_eq!(textures(&sent), vec![("clear".to_string(), 2, 2, [0, 0, 0, 0])]);
+    }
+
+    /// A named image sent again only sends the box that was drawn in, and
+    /// nothing when nothing was.
+    #[test]
+    fn a_named_image_only_sends_what_changed() {
+        let (out, sent, _) = run(
+            "local a = img('big', 64, 32, '000')
+            tex(a)
+            a:pixel(10, 5, 'F00')
+            a:rect(20, 6, 4, 3, '0F0')
+            tex(a)
+            tex(a)
+            a:line(0, 31, 63, 31, '00F')
+            tex('big', a)
+            tex('other', a)
+            a:pixel(1, 1, 'FFF')
+            local b = a:copy()
+            tex('big', b)
+            return 1",
+        );
+        assert!(out.is_ok(), "{out:?}");
+        let got: Vec<String> = sent
+            .iter()
+            .filter_map(|c| match c {
+                MainCommmand::SetImg(n, im, _) => {
+                    Some(format!("{n} whole {}x{}", im.width(), im.height()))
+                }
+                MainCommmand::SetImgPart(n, x, y, im) => {
+                    let p = im.get_pixel(0, 0).0;
+                    Some(format!("{n} part {x},{y} {}x{} {p:?}", im.width(), im.height()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                // made: the whole image. Then an unchanged tex(a): nothing.
+                "big whole 64x32",
+                // the pixel and the rect: the box around both, not the image
+                "big part 10,5 14x4 [255, 0, 0, 255]",
+                // (a second tex(a) with nothing drawn: nothing). The bottom row.
+                "big part 0,31 64x1 [0, 0, 255, 255]",
+                // another name gets all of it, and doesn't count as a send
+                "other whole 64x32",
+                // a copy has no name: all of it
+                "big whole 64x32",
+            ]
+        );
+    }
+
+    #[test]
+    fn tex_refuses_an_image_with_no_name() {
+        for code in [
+            "local a = img(2, 2) tex(a) return 1",
+            // a copy doesn't keep the name
+            "local a = img('red', 2, 2) local b = a:copy() tex(b) return 1",
+        ] {
+            let (out, sent, _) = run(code);
+            let err = out.expect_err(code);
+            assert!(err.contains("has no name"), "{err}");
+            assert!(textures(&sent).iter().all(|t| t.0 == "red"), "{code}");
+        }
+    }
+
+    #[test]
+    fn bad_arguments_are_errors() {
+        for (code, want) in [
+            ("img('red') return 1", "a size is needed"),
+            ("img() return 1", "img: pass w, h"),
+            ("img(-1, 4) return 1", "img: pass w, h"),
+            ("tex(5) return 1", "tex: pass"),
+            ("mod('m', 5) return 1", "mod: pass"),
+        ] {
+            let err = run(code).0.expect_err(code);
+            assert!(err.contains(want), "{code}: {err}");
+        }
+    }
+
+    #[test]
+    fn blit_draws_an_image() {
+        for draw in ["blit(dot, 2, 1)", "gui:blit(dot, 2, 1)"] {
+            let code = format!(
+                "gui = img(4, 4) local dot = img(1, 1, 'F00') {draw} local hit = gui:get(2, 1) local miss = gui:get(0, 0) return hit .. ' ' .. miss"
+            );
+            assert_eq!(string(&code), "ff0000ff 00000000", "{draw}");
+        }
+    }
+
+    /// With the worker's texture copy switched on (the web), `tex('name')` is
+    /// answered from it without asking the main thread, and follows the VM's
+    /// own writes, whole or part.
+    #[test]
+    fn the_mirror_answers_tex_reads() {
+        let rig = crate::skeleton::Rig::new();
+        rig.textures.load("wall", 2, 2, [10, 20, 30, 255].repeat(4));
+        rig.textures.enable();
+        let (out, sent, _) = run_on(
+            rig.clone(),
+            "local w = tex('wall')
+            local first = w:get(1, 1)
+            w:pixel(0, 0, 'F00')
+            tex(w)
+            local again = tex('wall')
+            local edited = again:get(0, 0)
+            local a = img('made', 8, 8, '00F')
+            a:pixel(3, 3, '0F0')
+            tex(a)
+            local m = tex('made')
+            local made = m:get(3, 3)
+            local none = tex('nope')
+            local ok = pcall(tex, none)
+            return first .. ' ' .. edited .. ' ' .. made .. ' ' .. w.w .. ' ' .. tostring(ok)",
+        );
+        assert_eq!(
+            out.map(|r| match r {
+                LuaResponse::String(s) => s,
+                _ => String::new(),
+            }),
+            Ok("0a141eff ff0000ff 00ff00ff 2 false".to_string())
+        );
+        // nothing asked the main thread for an image (it would never answer)
+        assert!(!sent.iter().any(|c| matches!(c, MainCommmand::GetImg(..))));
+        assert_eq!(rig.textures.get("wall").unwrap().get_pixel(0, 0).0, [255, 0, 0, 255]);
     }
 }
