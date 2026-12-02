@@ -57,6 +57,13 @@ Called with no table, `attr()` returns what the engine knows about the screen:
 - `gw`, `gh`: integer - the gui raster's actual size, which stretches with the
   window's aspect
 - `os`: string, `hz`: number
+- `scale`: number - physical pixels a logical one (a dp on Android): `w / scale`
+  is the window's width in logical pixels, the measure of how big things look
+- `form`: string - `"desk"`, `"phone"` or `"tablet"`. A phone is a touch
+  screen whose short side is under 600 logical pixels. With `aspect` (under 1
+  is portrait) and `inset` it is enough to lay a screen out for a hand
+- `touch`: boolean - fingers first: no hover, maybe no keyboard. True on a
+  phone or tablet
 - `inset`: table - `top`, `right`, `bottom`, `left`: how many of the window's
   pixels the system draws over at each edge, such as a phone's status bar and
   navigation bar. The game is still drawn under them, edge to edge; keep buttons
@@ -66,6 +73,14 @@ Called with no table, `attr()` returns what the engine knows about the screen:
 local s = attr()
 local half_h = 0.41421356 -- tan(45° / 2): the view's half-height at distance 1
 local half_w = half_h * s.aspect
+```
+
+```lua
+local s = attr()
+if s.form == "phone" then
+	-- fewer, bigger columns: aim for letters about 9 logical pixels wide
+	cols = flr(s.w / s.scale / 9)
+end
 ```
 
 ```lua

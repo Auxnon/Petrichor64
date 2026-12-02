@@ -104,6 +104,10 @@ pub struct Core {
     /// (bundle, path): the source its VM is really running, which the next swap
     /// is compared against. Empty until an editor swaps something.
     pub live_src: std::collections::HashMap<(u8, String), String>,
+    /// A quit, load or reset held until the overlays agree (`may_leave`).
+    pub leaving: Option<crate::command::Leaving>,
+    /// Set while a held leave is carried out, so it isn't asked about again.
+    pub leave_free: bool,
     /// The gear and command strip (strip.rs).
     pub strip: crate::strip::State,
 }
@@ -327,6 +331,8 @@ impl<'core> Core {
             save_dir: None,
             host: Default::default(),
             live_src: Default::default(),
+            leaving: None,
+            leave_free: false,
             strip: Default::default(),
             loggy,
             gfx,
@@ -430,6 +436,8 @@ impl<'core> Core {
             save_dir: None,
             host: Default::default(),
             live_src: Default::default(),
+            leaving: None,
+            leave_free: false,
             strip: Default::default(),
             loggy,
             completed_bundles: FxHashMap::default(),

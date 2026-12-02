@@ -1501,3 +1501,100 @@ fn folded_names() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A tool's key puts it to sleep and wakes it, and opening another tool puts
+/// the first to sleep: only one is drawn at a time.
+#[cfg(feature = "studio")]
+#[test]
+fn a_tools_key_puts_it_to_sleep_and_only_one_shows() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter: skipping the sleep test");
+        return;
+    };
+    let size = (320u32, 240u32);
+    let dir = cart_dir("sleep");
+    let mut inst = Instance::new(
+        &gpu,
+        Options {
+            saves: vec![],
+            cart: Cart::Path(dir.clone()),
+            size,
+            scale: 1.0,
+            policy: Policy {
+                audio: false,
+                ..Policy::open()
+            },
+        },
+    )
+    .unwrap();
+    let start = Instant::now();
+    let mut heard = vec![Vec::new()];
+    run(
+        std::slice::from_mut(&mut inst),
+        &mut heard,
+        start,
+        "the cart to start",
+        |h| h[0].iter().any(|m| m.starts_with("reach")),
+    );
+    let chord = |inst: &mut Instance, code: KeyCode| {
+        let mods = |ctrl| Input::Modifiers {
+            alt: false,
+            ctrl,
+            shift: false,
+            logo: false,
+        };
+        inst.input(mods(true));
+        inst.input(Input::Key {
+            code: KeyCode::ControlLeft,
+            pressed: true,
+        });
+        inst.input(Input::Key {
+            code,
+            pressed: true,
+        });
+        // long enough for the editor's pane to swing in
+        for _ in 0..2 {
+            settle(inst, start);
+        }
+        inst.input(Input::Key {
+            code,
+            pressed: false,
+        });
+        inst.input(Input::Key {
+            code: KeyCode::ControlLeft,
+            pressed: false,
+        });
+        inst.input(mods(false));
+        for _ in 0..3 {
+            settle(inst, start);
+        }
+    };
+    let mid = (size.0 / 2, size.1 / 2);
+    let red = |px: [u8; 4]| px[0] > 150 && px[1] < 80;
+    settle(&mut inst, start);
+    assert!(red(pixel_at(&gpu, &inst, mid)), "the app's sky to begin with");
+
+    chord(&mut inst, KeyCode::KeyE);
+    let px = pixel_at(&gpu, &inst, mid);
+    assert!(!red(px), "the editor's pane is up, got {px:?}");
+
+    chord(&mut inst, KeyCode::KeyE);
+    let px = pixel_at(&gpu, &inst, mid);
+    assert!(red(px), "asleep, the editor draws nothing, got {px:?}");
+
+    chord(&mut inst, KeyCode::KeyE);
+    let px = pixel_at(&gpu, &inst, mid);
+    assert!(!red(px), "and it comes back, got {px:?}");
+
+    // Another tool: the editor sleeps under it, so putting that one away
+    // shows the app, not the editor.
+    chord(&mut inst, KeyCode::KeyP);
+    chord(&mut inst, KeyCode::KeyP);
+    let px = pixel_at(&gpu, &inst, mid);
+    assert!(red(px), "both asleep: the app alone, got {px:?}");
+
+    chord(&mut inst, KeyCode::KeyE);
+    let px = pixel_at(&gpu, &inst, mid);
+    assert!(!red(px), "the editor again, got {px:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}

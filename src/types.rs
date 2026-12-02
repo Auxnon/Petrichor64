@@ -53,6 +53,25 @@ pub struct GlobalMap {
     pub gui: (u32, u32),
     /// Window pixels the system covers at each edge: top, right, bottom, left.
     pub inset: [f32; 4],
+    /// Physical pixels a logical one (a dp, a CSS pixel).
+    pub scale: f32,
+    /// "desk", "phone" or "tablet".
+    pub form: &'static str,
+}
+
+/// What kind of screen this is. A touch-first system with a short side under
+/// 600 logical pixels is a phone (Android's own line), any other touch-first
+/// one a tablet.
+pub fn form(touch: bool, window: (u32, u32), scale: f32) -> &'static str {
+    if !touch {
+        return "desk";
+    }
+    let short = window.0.min(window.1) as f32 / scale.max(0.1);
+    if short < 600. {
+        "phone"
+    } else {
+        "tablet"
+    }
 }
 
 impl GlobalMap {
@@ -64,7 +83,16 @@ impl GlobalMap {
             window: res,
             gui: res,
             inset: [0.; 4],
+            scale: 1.,
+            form: "desk",
         }
+    }
+
+    #[allow(dead_code)] // headed builds only
+    pub fn with_display(mut self, scale: f32, form: &'static str) -> Self {
+        self.scale = scale;
+        self.form = form;
+        self
     }
 
     #[allow(dead_code)] // headed builds only
@@ -120,6 +148,9 @@ impl GlobalMap {
             inset.set_str(mc, k, v);
         }
         table.set_str(mc, "inset", vm.wrap_table(mc, inset));
+        table.set_str(mc, "scale", self.scale as f64);
+        table.set_str(mc, "form", lstr(mc, self.form));
+        table.set_str(mc, "touch", self.form != "desk");
     }
 }
 

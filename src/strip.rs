@@ -71,6 +71,10 @@ pub struct Frame {
     /// bar), which the gear stays clear of.
     pub bottom: u32,
     pub right: u32,
+    /// The bars at the top and left (the status bar, a cutout), which the
+    /// console's text and notifications start below.
+    pub top: u32,
+    pub left: u32,
     /// Tools against the gear rather than centred: portrait screens and
     /// tablets.
     pub right_justified: bool,
@@ -164,6 +168,13 @@ pub fn top(f: &Frame) -> u32 {
     layout(f).cells[0].1.y.max(0) as u32
 }
 
+/// How many gui pixels one icon pixel takes in a cell this size: the icon
+/// grows with a finger-sized cell and keeps about a sixth of it as margin
+/// each side.
+pub fn icon_scale(cell: i32) -> i32 {
+    (cell * 2 / 3 / ICON).max(1)
+}
+
 fn icon(item: Item) -> [&'static str; 8] {
     match item {
         Item::Gear => [
@@ -239,18 +250,20 @@ pub fn paint(img: &mut RgbaImage, f: &Frame) {
         fill(img, Rect { h: 1, ..bar }, EDGE);
     }
     for (item, r) in &l.cells {
-        let ox = r.x + (r.w - ICON) / 2;
-        let oy = r.y + (r.h - ICON) / 2;
+        let k = icon_scale(r.w.min(r.h));
+        let side = ICON * k;
+        let ox = r.x + (r.w - side) / 2;
+        let oy = r.y + (r.h - side) / 2;
         if l.bar.is_none() {
             // The gear alone, over the app: a dark plate so it reads on any
             // picture.
             fill(
                 img,
                 Rect {
-                    x: ox - 1,
-                    y: oy - 1,
-                    w: ICON + 2,
-                    h: ICON + 2,
+                    x: ox - k,
+                    y: oy - k,
+                    w: side + 2 * k,
+                    h: side + 2 * k,
                 },
                 BACK,
             );
@@ -260,7 +273,16 @@ pub fn paint(img: &mut RgbaImage, f: &Frame) {
         for (row, line) in icon(*item).iter().enumerate() {
             for (col, ch) in line.bytes().enumerate() {
                 if ch == b'X' {
-                    put(img, ox + col as i32, oy + row as i32, ink);
+                    fill(
+                        img,
+                        Rect {
+                            x: ox + col as i32 * k,
+                            y: oy + row as i32 * k,
+                            w: k,
+                            h: k,
+                        },
+                        ink,
+                    );
                 }
             }
         }
@@ -306,9 +328,13 @@ impl crate::root::Core {
         // window pixels -> gui pixels
         let (sx, sy) = (gui[0] as f32 / win.0, gui[1] as f32 / win.1);
         let inset = self.global.safe_inset;
-        let dps = (win.0.min(win.1)) / scale.max(0.1);
-        let tablet = TOUCH_DP > 0. && dps >= 600.;
-        let overlay = |dir| self.bundle_manager.find_by_directory(dir).is_some();
+        let tablet = self.form() == "tablet";
+        // the one on screen: a sleeping tool isn't lit
+        let overlay = |dir| {
+            self.bundle_manager
+                .find_by_directory(dir)
+                .is_some_and(|id| !self.bundle_manager.is_asleep(id))
+        };
         use crate::command::{EDIT_OVERLAY, MODEL_OVERLAY, PAINT_OVERLAY, SOUND_OVERLAY};
         let active = [
             (PAINT_OVERLAY, Item::Paint),
@@ -327,6 +353,8 @@ impl crate::root::Core {
             keyboard: (self.strip.keyboard_px * sy).round() as u32,
             bottom: (inset[2] * sy).ceil() as u32,
             right: (inset[1] * sx).ceil() as u32,
+            top: (inset[0] * sy).ceil() as u32,
+            left: (inset[3] * sx).ceil() as u32,
             right_justified: win.1 > win.0 || tablet,
             open: self.global.console,
             share: self.strip.share,
@@ -595,5 +623,29 @@ mod tests {
         paint(&mut img, &frame());
         let drawn = img.pixels().filter(|p| p.0[3] != 0).count();
         assert_eq!(drawn, 100);
+    }
+
+    #[test]
+    fn a_finger_sized_cell_gets_a_bigger_icon() {
+        assert_eq!(icon_scale(12), 1);
+        assert_eq!(icon_scale(23), 1);
+        assert_eq!(icon_scale(37), 3);
+        assert_eq!(icon_scale(60), 5);
+        let f = Frame {
+            cell: 37,
+            ..frame()
+        };
+        let mut img = RgbaImage::new(320, 240);
+        paint(&mut img, &f);
+        let gear = layout(&f).cells[0].1;
+        let mut drawn = 0;
+        for (x, y, p) in img.enumerate_pixels() {
+            if p.0[3] != 0 {
+                assert!(gear.has(x as i32, y as i32), "stray pixel at {x},{y}");
+                drawn += 1;
+            }
+        }
+        // the plate: (8 + 2) icon pixels a side, 3 gui pixels each
+        assert_eq!(drawn, 900);
     }
 }

@@ -147,6 +147,19 @@ fn run_con_sys_single(
     s: &str,
     catcher: Option<&Receiver<MainPacket>>,
 ) -> Result<bool, P64Error> {
+    // Commands that drop the running app wait for the overlays' say-so; the
+    // command is run again once they have closed.
+    {
+        let mut words = s.trim().split(' ');
+        let leaves = match words.next() {
+            Some("load" | "exit" | "reset") => true,
+            Some("new") => words.next().is_some(),
+            _ => false,
+        };
+        if leaves && !core.may_leave(Leave::Console(s.to_string())) {
+            return Ok(true);
+        }
+    }
     let bundle_id = core.bundle_manager.console_bundle_target;
     let main_bundle = core.bundle_manager.get_main_bundle();
     println!(" ({s})");
@@ -4490,6 +4503,19 @@ function app.close() end",
             &mut app
         );
 
+        let pitcher = main_pitcher.clone();
+        lua_lib!(
+            "stay",
+            move |_, _, (): ()| {
+                lua_err!(pitcher.send((bundle_id, MainCommmand::AppStay)));
+                Ok(Value::Nil)
+            },
+            "overlay only: call off the quit or load this overlay was asked to close for",
+            "
+function app.stay() end",
+            &mut app
+        );
+
         vm_init
             .globals
             .borrow_mut(mc_in)
@@ -4712,6 +4738,8 @@ where
 pub fn hard_reset(core: &mut Core) {
     println!("{} {} ", "[ reset ]".on_bright_blue(), "hard reset");
     core.bundle_manager.hard_reset();
+    // every overlay went with it: nothing is left to wait for
+    core.leaving = None;
 
     #[cfg(feature = "headed")]
     core.tex_manager.reset();
@@ -4928,8 +4956,18 @@ pub fn toggle_sound_overlay(core: &mut Core) {
 }
 
 fn toggle_builtin_overlay(core: &mut Core, dir: &str, missing: &str) {
+    // Its own key puts a tool away and brings it back as it was left: it
+    // sleeps rather than closes. A tool closes for good by its own choice
+    // (`app.close`), from the console (`overlay off`), or when the app it
+    // edits is left.
     if let Some(id) = core.bundle_manager.find_by_directory(dir) {
-        close_overlay(core, id);
+        if core.bundle_manager.is_asleep(id) {
+            if !core.global.locked {
+                core.wake_overlay(id);
+            }
+        } else {
+            core.sleep_overlay(id);
+        }
         return;
     }
     if core.global.locked {
@@ -4942,11 +4980,153 @@ fn toggle_builtin_overlay(core: &mut Core, dir: &str, missing: &str) {
         core.loggy.log(LogType::ConfigError, missing);
         return;
     }
+    // One tool at a time: their panes are all in front of the same camera and
+    // would cut through each other. Opening one puts the others to sleep.
+    for other in core.bundle_manager.overlays() {
+        core.sleep_overlay(other);
+    }
     if let Err(e) = load_overlay(core, dir) {
         core.loggy.log(
             LogType::ConfigError,
             &format!("{} overlay failed: {}", dir, e),
         );
+    }
+}
+
+/// Why the running app is being left: what `Core::may_leave` holds until
+/// every overlay has agreed to close.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Leave {
+    /// The window is closing.
+    Quit,
+    /// `quit(1)`: load the queued app, or the boot app.
+    Next,
+    /// A console command that drops the app (`load`, `exit`, `reset`, `new`),
+    /// to be run again.
+    Console(String),
+}
+
+/// A leave waiting on overlays.
+pub struct Leaving {
+    pub what: Leave,
+    /// Overlays asked and not yet heard from.
+    pub waiting: Vec<u8>,
+    /// Overlays that said no: each closes itself when it is ready.
+    pub refused: Vec<u8>,
+}
+
+impl Core {
+    /// Put an overlay away, keeping it in memory. It gives up the view and
+    /// its hold on the app's pause until it wakes.
+    pub fn sleep_overlay(&mut self, id: u8) {
+        if !self.bundle_manager.is_overlay(id) || self.bundle_manager.is_asleep(id) {
+            return;
+        }
+        let drove = self.bundle_manager.drives_view(id);
+        self.release_view(id);
+        if let Some(b) = self.bundle_manager.bundles.get_mut(&id) {
+            b.drove = drove;
+        }
+        self.bundle_manager.set_asleep(id, true);
+    }
+
+    /// Bring a sleeping overlay back, putting any other to sleep, and tell
+    /// it (`wake()`), since the app may have reloaded under it meanwhile.
+    pub fn wake_overlay(&mut self, id: u8) {
+        if !self.bundle_manager.is_asleep(id) {
+            return;
+        }
+        for other in self.bundle_manager.overlays() {
+            if other != id {
+                self.sleep_overlay(other);
+            }
+        }
+        self.bundle_manager.set_asleep(id, false);
+        let drove = self.bundle_manager.bundles.get(&id).is_some_and(|b| b.drove);
+        if drove {
+            self.take_view(id);
+        }
+        if let Some(b) = self.bundle_manager.bundles.get(&id) {
+            let _ = b.lua.call_named("wake".to_string(), vec![]);
+        }
+    }
+
+    /// May the running app be dropped now? With no overlay up, yes. Otherwise
+    /// each is asked (its `close` global) and this says no for now:
+    /// `leave_step` carries `what` out once they have all agreed or closed
+    /// themselves. Asking to quit a second time while still waiting goes
+    /// through, so a stuck tool can't hold the window open.
+    pub fn may_leave(&mut self, what: Leave) -> bool {
+        if self.leave_free {
+            return true;
+        }
+        let overlays = self.bundle_manager.overlays();
+        if overlays.is_empty() {
+            self.leaving = None;
+            return true;
+        }
+        if what == Leave::Quit && self.leaving.as_ref().is_some_and(|l| l.what == Leave::Quit) {
+            self.leaving = None;
+            return true;
+        }
+        let mut waiting = vec![];
+        for id in overlays {
+            let asked = self
+                .bundle_manager
+                .bundles
+                .get(&id)
+                .is_some_and(|b| b.lua.ask_close());
+            if asked {
+                waiting.push(id);
+            }
+        }
+        if waiting.is_empty() {
+            return true;
+        }
+        self.leaving = Some(Leaving {
+            what,
+            waiting,
+            refused: vec![],
+        });
+        false
+    }
+
+    /// An overlay answered being asked to close.
+    pub fn leave_answer(&mut self, id: u8, ok: bool) {
+        let Some(l) = self.leaving.as_mut() else {
+            return;
+        };
+        l.waiting.retain(|w| *w != id);
+        if !ok && !l.refused.contains(&id) {
+            l.refused.push(id);
+        }
+    }
+
+    /// Carry a held leave out if nothing stands in its way any more, and
+    /// otherwise make sure a tool that refused is the one on screen, so its
+    /// question can be seen. Returns the leave to perform.
+    pub fn leave_ready(&mut self) -> Option<Leave> {
+        let l = self.leaving.as_mut()?;
+        let bm = &self.bundle_manager;
+        l.waiting.retain(|id| bm.is_overlay(*id));
+        l.refused.retain(|id| bm.is_overlay(*id));
+        if !l.waiting.is_empty() {
+            return None;
+        }
+        if let Some(first) = l.refused.first().copied() {
+            if !l.refused.iter().any(|id| !bm.is_asleep(*id)) {
+                self.wake_overlay(first);
+            }
+            return None;
+        }
+        self.leaving.take().map(|l| l.what)
+    }
+
+    /// Ask to close the window.
+    pub fn quit(&mut self) {
+        if self.may_leave(Leave::Quit) {
+            self.requests.push(crate::host::Request::Quit);
+        }
     }
 }
 
@@ -5265,6 +5445,16 @@ pub fn reload(core: &mut Core, bundle_id: u8) {
     if soft_reset(core, bundle_id) {
         println!("reload from current bundle");
         block_on(load_app_and_log(core, None, None, Some(bundle_id), None));
+        // Overlays stay through a reload, awake or asleep, but it dropped
+        // their models: an awake one is told at once, a sleeping one when it
+        // wakes.
+        for id in core.bundle_manager.overlays() {
+            if id != bundle_id && !core.bundle_manager.is_asleep(id) {
+                if let Some(b) = core.bundle_manager.bundles.get(&id) {
+                    let _ = b.lua.call_named("wake".to_string(), vec![]);
+                }
+            }
+        }
     } else {
         #[cfg(feature = "include_auto")]
         {
@@ -5640,6 +5830,11 @@ pub enum MainCommmand {
     AppProject([f32; 3], SyncSender<Option<[f32; 3]>>),
     /// `app.close()`: an overlay dismissing itself.
     AppClose,
+    /// `app.stay()`: an overlay calling off the reset or quit it was asked
+    /// to close for.
+    AppStay,
+    /// An overlay's answer to being asked to close (its `close` global).
+    CloseAnswer(bool),
     /// `app.source(texture)`: the app's image file a texture can be saved to
     /// (path relative to the app), or why it can't.
     AppSource(String, SyncSender<Result<String, String>>),

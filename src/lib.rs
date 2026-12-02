@@ -853,7 +853,12 @@ impl ApplicationHandler for App {
             // ----------------------------------------------------------------
             WindowEvent::CloseRequested => {
                 println!("Close requested");
-                event_loop.exit();
+                // Overlays with unsaved work get to ask first; the exit then
+                // comes back as `Request::Quit`.
+                match self.inst.as_mut() {
+                    Some(inst) => inst.core.quit(),
+                    None => event_loop.exit(),
+                }
             }
 
             // ----------------------------------------------------------------
@@ -2621,6 +2626,69 @@ pub fn core_console_command(core: &mut Core, com_in: &str, catcher: Option<&Rece
 }
 
 impl Core {
+    /// `quit(1)`: drop the app for the queued one, or the boot app.
+    fn load_next(&mut self, catcher: &Receiver<MainPacket>) {
+        // Take (read + clear) the queued load. The clear must NOT precede the
+        // read: a stray `pending_load = None` used to null it first, so every
+        // arg/dropped .game.png fell through to load_empty.
+        match self.global.pending_load.take() {
+            Some(to_load) => {
+                self.log(LogType::Sys, &format!("load {}", to_load));
+                crate::command::hard_reset(self);
+                drain_stray_messages(catcher);
+                crate::command::load_app(self, Some(&to_load), None, None, None);
+            }
+            _ => {
+                crate::command::hard_reset(self);
+                drain_stray_messages(catcher);
+                crate::command::load_empty(self);
+            }
+        }
+    }
+
+    /// Carry out a leave the overlays were holding up, once none does.
+    fn leave_step(&mut self, catcher: &Receiver<MainPacket>) {
+        let Some(what) = self.leave_ready() else {
+            return;
+        };
+        use crate::command::Leave;
+        self.leave_free = true;
+        match what {
+            Leave::Quit => self.requests.push(crate::host::Request::Quit),
+            Leave::Next => {
+                self.load_next(catcher);
+                self.global.is_state_changed = true;
+            }
+            Leave::Console(cmd) => {
+                if let Err(e) = crate::command::run_con_sys(self, &cmd, Some(catcher)) {
+                    self.log(LogType::CoreError, &format!("{}: {}", cmd, e));
+                }
+            }
+        }
+        self.leave_free = false;
+    }
+}
+
+#[cfg(feature = "headed")]
+impl Core {
+    /// `attr().form`: "desk", "phone" or "tablet". `CHOR_FORM` overrides it
+    /// on a desktop, to try a phone's layout in a window.
+    pub fn form(&self) -> &'static str {
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+        match std::env::var("CHOR_FORM").as_deref() {
+            Ok("phone") => return "phone",
+            Ok("tablet") => return "tablet",
+            _ => {}
+        }
+        types::form(
+            cfg!(any(target_os = "android", target_os = "ios")),
+            (self.gfx.size.width, self.gfx.size.height),
+            self.gfx.scale as f32,
+        )
+    }
+}
+
+impl Core {
     /// Apply one `VmToHost` message from the web worker to the main-thread engine
     /// (wasm). The worker owns the VM; these messages are how its effects reach
     /// wgpu. Spawn builds a render entity from the delivered `LuaEnt` mirror; Cam
@@ -4167,7 +4235,8 @@ impl Core {
                             (self.gfx.size.width, self.gfx.size.height),
                             (self.gui.size[0], self.gui.size[1]),
                         )
-                        .with_inset(self.global.safe_inset);
+                        .with_inset(self.global.safe_inset)
+                        .with_display(self.gfx.scale as f32, self.form());
                     #[cfg(not(feature = "headed"))]
                     let t = GlobalMap::new(OS, 60., resolution);
                     self.log_check(tx.send(t));
@@ -4446,11 +4515,7 @@ impl Core {
                 MainCommmand::AppPause(on) => {
                     // Not `overlay_edit_target`: that wants the app's directory,
                     // and an app loaded from a payload has none but can still pause.
-                    if self.bundle_manager.is_overlay(id) {
-                        if let Some(target) = self.bundle_manager.edit_target() {
-                            self.bundle_manager.set_paused(target, on);
-                        }
-                    }
+                    self.bundle_manager.hold_pause(id, on);
                 }
                 MainCommmand::AppDrive(on) => {
                     if self.bundle_manager.is_overlay(id) {
@@ -4497,6 +4562,16 @@ impl Core {
                 }
                 MainCommmand::AppClose => {
                     crate::command::close_overlay(self, id);
+                    self.leave_step(catcher);
+                }
+                MainCommmand::AppStay => {
+                    if self.bundle_manager.is_overlay(id) {
+                        self.leaving = None;
+                    }
+                }
+                MainCommmand::CloseAnswer(ok) => {
+                    self.leave_answer(id, ok);
+                    self.leave_step(catcher);
                 }
                 MainCommmand::AppSwap(file, contents, tx) => {
                     let out = self.app_swap(id, &file, &contents);
@@ -4608,24 +4683,8 @@ impl Core {
                 }
                 MainCommmand::Quit(u) => {
                     if u > 0 {
-                        // Take (read + clear) the queued load. The clear must NOT
-                        // precede the read — a stray `pending_load = None` here
-                        // used to null it first, so every arg/dropped .game.png
-                        // fell through to load_empty and "no bundle" loaded.
-                        match self.global.pending_load.take() {
-                            Some(to_load) => {
-                                self.log(LogType::Sys, &format!("load {}", to_load));
-                                crate::command::hard_reset(self);
-                                drain_stray_messages(catcher);
-
-                                crate::command::load_app(self, Some(&to_load), None, None, None);
-                            }
-                            _ => {
-                                //DEV if a load quit is triggered and then the lua context spams it too fast it technically quits to empty comnsole. should ahve it be code based or not trigger too quickly
-                                crate::command::hard_reset(self);
-                                drain_stray_messages(catcher);
-                                crate::command::load_empty(self);
-                            }
+                        if self.may_leave(crate::command::Leave::Next) {
+                            self.load_next(catcher);
                         }
                     } else {
                         self.global.state_changes.push(StateChange::Quit);

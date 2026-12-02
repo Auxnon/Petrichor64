@@ -278,6 +278,27 @@ test thread's (see `tile_regions` in `tests/host.rs`).
 
 ## Built-in tools (`src/builtin.rs`, `build.rs` `editors`)
 
+Only one overlay is awake at a time. A tool's key or strip icon puts it to
+**sleep** and wakes it (`Core::sleep_overlay`, `wake_overlay`,
+`Bundle::asleep`); opening another puts the rest to sleep. A sleeping overlay
+keeps its VM but is left out of `layer_order` (so no gui layer, no entities
+drawn), `input_owner` and `call_loop`, gives the view back (`drove`) and lets
+go of the app's pause (`holds_pause`, `BundleManager::sync_pause`: the app is
+frozen exactly while an awake overlay holds it). It closes for good by
+`app.close()`, the console's `overlay off`, or when the app is left.
+
+Ctrl+R (`command::reload`, a soft reset) keeps overlays; awake ones get their
+`wake()` global called after it, sleeping ones when they wake, since a reload
+drops their models. Leaving the app (quit, `quit(1)`, console `load`, `exit`,
+`reset`, `new`) goes through `Core::may_leave(Leave)`: every overlay is asked
+on its Lua thread (`LuaTalk::Close` runs its `close()` global, answered by
+`MainCommmand::CloseAnswer`, never waited on), and the leave is kept in
+`core.leaving` until none refuses. A refuser is woken to ask its question and
+ends it with `app.close()` (the leave carries on, `Core::leave_step`) or
+`app.stay()` (dropped). A new way out of the app must call `may_leave` first;
+a new `Leave` variant needs an arm in `leave_step`. A second quit while one is
+held goes through. A host's `Instance::load` and the boot-time loads don't ask.
+
 image-chor (Ctrl+P), model-chor (Ctrl+M), edit-chor (Ctrl+E) and sound-chor
 (Ctrl+N) are separate repos compiled in as overlays. Adding one is an entry in
 `editors::ALL` (build.rs), a module and match arm in `builtin.rs`, a

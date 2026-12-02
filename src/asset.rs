@@ -1508,6 +1508,9 @@ pub fn make_codex_file<'a>(
 ---@field low number
 ---@field bleed number
 ---@field inset {top:number, right:number, bottom:number, left:number} read only: window pixels the system draws over at each edge (status and navigation bars); 0 on desktop
+---@field scale number read only: physical pixels a logical one (dp)
+---@field form string read only: the kind of screen, desk, phone or tablet
+---@field touch boolean read only: fingers first, true on a phone or tablet
 
 ---@class cam_params
 ---@field pos number[]? x, y, z

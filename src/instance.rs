@@ -533,7 +533,7 @@ fn state_changes(c: &mut Core, catcher: Option<&Receiver<MainPacket>>) {
                     StateChange::Resized => {
                         c.debounced_resize();
                     }
-                    StateChange::Quit => c.requests.push(Request::Quit),
+                    StateChange::Quit => c.quit(),
                     // `chor`'s boot: the config file, then the command line.
                     // Nothing else queues it.
                     StateChange::Config => {
