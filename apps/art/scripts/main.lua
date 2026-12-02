@@ -183,7 +183,7 @@ function pick_image_size()
 end
 
 function solid_tex(name, col, n)
-	local im = nimg(n, n)
+	local im = img(n, n)
 	im:fill(col)
 	tex(name, im)
 end
@@ -191,7 +191,7 @@ end
 -- 2x2 checkerboard, upscaled with nearest-style repeats, so the dither
 -- button reads as "half-and-half" rather than a flat colour.
 function dither_tex(name, a, b, n)
-	local im = nimg(n, n)
+	local im = img(n, n)
 	local x = 0
 	local y = 0
 	for y = 0, n - 1 do
@@ -208,7 +208,7 @@ end
 
 function build_canvas()
 	pick_image_size()
-	canvas = nimg(img_w, img_h)
+	canvas = img(img_w, img_h)
 	canvas:fill(PAPER)
 	tex(CANVAS_TEX, canvas)
 

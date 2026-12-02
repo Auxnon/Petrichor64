@@ -73,6 +73,15 @@ pub struct Bundle {
     /// the geometry they annotate. Off by default: an overlay that never asks
     /// keeps the interleaved "focus" behaviour.
     pub front: bool,
+    /// An overlay put away but kept: its VM lives, its loop isn't called, and
+    /// it has no gui layer, entities on screen or input until it is woken.
+    pub asleep: bool,
+    /// This overlay asked for the app to be paused (`app.pause`). The app is
+    /// frozen while an awake overlay holds this.
+    pub holds_pause: bool,
+    /// This overlay was driving the view when it fell asleep, and takes it
+    /// back on waking.
+    pub drove: bool,
 }
 
 pub type BundleResources = PreGuiMorsel;
@@ -95,6 +104,9 @@ impl Bundle {
             cam: None,
             paused: false,
             front: false,
+            asleep: false,
+            holds_pause: false,
+            drove: false,
         }
     }
 
@@ -194,7 +206,7 @@ impl BundleManager {
         let owner = self.input_owner();
         let quiet = ControlState::default();
         for (id, bundle) in &mut self.bundles.iter_mut() {
-            if bundle.paused {
+            if bundle.paused || bundle.asleep {
                 // Not even a skipped-frame record: input that arrives while an
                 // overlay is editing belongs to the overlay, and replaying it
                 // into the app on resume would be a surprise.
@@ -304,7 +316,7 @@ impl BundleManager {
     /// surface you can see on top is the one you're typing into.
     pub fn input_owner(&self) -> u8 {
         for id in self.call_order.iter().rev() {
-            if self.bundles.get(id).map_or(false, |b| b.overlay) {
+            if self.bundles.get(id).map_or(false, |b| b.overlay && !b.asleep) {
                 return *id;
             }
         }
@@ -327,7 +339,8 @@ impl BundleManager {
             self.call_order
                 .iter()
                 .copied()
-                .filter(|id| self.bundles.get(id).map_or(false, |b| b.overlay)),
+                // a sleeping overlay draws nothing
+                .filter(|id| self.bundles.get(id).map_or(false, |b| b.overlay && !b.asleep)),
         );
         // On the web the app runs in the VM worker as bundle 0 and has no entry
         // here. Without this its gui layer was retargeted to nothing every frame
@@ -389,6 +402,58 @@ impl BundleManager {
             .iter()
             .copied()
             .find(|id| self.bundles.get(id).map_or(false, |b| !b.overlay))
+    }
+
+    /// Every overlay, awake or asleep, in the order they were opened.
+    pub fn overlays(&self) -> Vec<u8> {
+        self.call_order
+            .iter()
+            .copied()
+            .filter(|id| self.is_overlay(*id))
+            .collect()
+    }
+
+    pub fn is_asleep(&self, id: u8) -> bool {
+        self.bundles.get(&id).map_or(false, |b| b.asleep)
+    }
+
+    /// Put an overlay to sleep or wake it. True if that changed anything.
+    pub fn set_asleep(&mut self, id: u8, asleep: bool) -> bool {
+        let changed = match self.bundles.get_mut(&id) {
+            Some(b) if b.overlay && b.asleep != asleep => {
+                b.asleep = asleep;
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            self.sync_pause();
+        }
+        changed
+    }
+
+    /// An overlay asks for the app to hold still, or lets it go.
+    pub fn hold_pause(&mut self, id: u8, on: bool) {
+        if let Some(b) = self.bundles.get_mut(&id) {
+            if b.overlay {
+                b.holds_pause = on;
+            }
+        }
+        self.sync_pause();
+    }
+
+    /// The app is frozen exactly while an awake overlay wants it so: one that
+    /// sleeps, closes or crashes can't leave it stuck.
+    pub fn sync_pause(&mut self) {
+        let held = self
+            .bundles
+            .values()
+            .any(|b| b.overlay && !b.asleep && b.holds_pause);
+        for b in self.bundles.values_mut() {
+            if !b.overlay {
+                b.paused = held;
+            }
+        }
     }
 
     /// Pause or resume a bundle's loop (see `Bundle::paused`).
@@ -633,14 +698,9 @@ impl BundleManager {
         if !ids.is_empty() {
             self.rebuild_call_order();
         }
-        // Only overlays pause anything, so with the last one gone nothing may
-        // stay frozen — an editor that closed without resuming the app (or
-        // crashed) must not leave it stuck.
-        if !self.bundles.values().any(|b| b.overlay) {
-            for b in self.bundles.values_mut() {
-                b.paused = false;
-            }
-        }
+        // Only overlays pause anything: with this one gone, the app is frozen
+        // only if another awake one still wants it.
+        self.sync_pause();
     }
 
     pub fn hard_reset(&mut self) {
@@ -934,5 +994,36 @@ mod tests {
         bm.bundles.get_mut(&game).unwrap().frame_split = 2;
 
         assert_eq!(ticks_over(&mut bm, game, 10), 5);
+    }
+
+    #[test]
+    fn a_sleeping_overlay_has_no_layer_no_input_and_no_hold_on_the_app() {
+        let mut bm = BundleManager::new();
+        let game = app(&mut bm, "game");
+        let paint = app(&mut bm, "paint");
+        bm.mark_overlay(paint);
+        let edit = app(&mut bm, "edit");
+        bm.mark_overlay(edit);
+        bm.rebuild_call_order();
+        bm.hold_pause(paint, true);
+        assert!(bm.get(game).unwrap().paused);
+
+        assert!(bm.set_asleep(paint, true));
+        assert!(!bm.set_asleep(paint, true), "already asleep");
+        assert!(!bm.set_asleep(game, true), "an app doesn't sleep");
+        assert_eq!(bm.layer_order(), vec![game, edit]);
+        assert_eq!(bm.input_owner(), edit);
+        assert!(!bm.get(game).unwrap().paused, "its pause sleeps with it");
+        assert_eq!(bm.overlays(), vec![paint, edit], "still there");
+
+        bm.set_asleep(edit, true);
+        assert_eq!(bm.layer_order(), vec![game]);
+        assert_eq!(bm.input_owner(), game, "all asleep: the app has the keys");
+
+        bm.set_asleep(paint, false);
+        assert_eq!(bm.layer_order(), vec![game, paint]);
+        assert!(bm.get(game).unwrap().paused, "and wakes with it");
+        assert!(bm.close_overlay(paint));
+        assert!(!bm.get(game).unwrap().paused);
     }
 }

@@ -26,6 +26,7 @@ use types::GlobalMap;
 
 mod asset;
 mod builtin;
+mod chnk;
 mod bundle;
 mod cli;
 mod collide;
@@ -60,6 +61,7 @@ pub use {wgpu, winit};
 #[cfg(any(feature = "ws", feature = "online_capable"))]
 mod json;
 mod log;
+mod lua_chnk;
 #[cfg(any(feature = "ws", feature = "online_capable"))]
 mod lua_connection;
 mod lua_define;
@@ -89,6 +91,7 @@ mod skeleton;
 mod snap;
 #[cfg(feature = "audio")]
 mod sound;
+mod stow;
 mod strip;
 #[cfg(all(feature = "tui-embed", desktop))]
 mod tui_embed;
@@ -510,6 +513,8 @@ impl App {
                     #[cfg(not(target_os = "android"))]
                     let _ = (path, mime);
                 }
+                // `chor` saves to a folder (`SaveTo::Engine`), so never asks.
+                Request::Stow { .. } => {}
                 Request::Open => {
                     #[cfg(target_os = "android")]
                     crate::droid::pick();
@@ -848,7 +853,12 @@ impl ApplicationHandler for App {
             // ----------------------------------------------------------------
             WindowEvent::CloseRequested => {
                 println!("Close requested");
-                event_loop.exit();
+                // Overlays with unsaved work get to ask first; the exit then
+                // comes back as `Request::Quit`.
+                match self.inst.as_mut() {
+                    Some(inst) => inst.core.quit(),
+                    None => event_loop.exit(),
+                }
             }
 
             // ----------------------------------------------------------------
@@ -1275,6 +1285,34 @@ impl ApplicationHandler for App {
                             if !skeletons.is_empty() {
                                 w.post(&HostToVm::Skeletons(skeletons));
                             }
+                            let chunks: Vec<_> =
+                                self.inst.as_ref().map(|i| &i.core).map_or(vec![], |c| {
+                                    c.model_manager
+                                        .rig
+                                        .chunks
+                                        .files()
+                                        .into_iter()
+                                        .map(|(n, b)| (n, serde_bytes::ByteBuf::from(b)))
+                                        .collect()
+                                });
+                            if !chunks.is_empty() {
+                                w.post(&HostToVm::Chunks(chunks));
+                            }
+                            // Every texture, as the atlas holds it: the VM
+                            // can't ask for one later (`texture::Mirror`).
+                            let textures: Vec<_> =
+                                self.inst.as_ref().map(|i| &i.core).map_or(vec![], |c| {
+                                    c.tex_manager
+                                        .dictionary
+                                        .keys()
+                                        .map(|name| {
+                                            let (w, h, im) = c.tex_manager.get_img(name);
+                                            let px = serde_bytes::ByteBuf::from(im.into_raw());
+                                            (name.clone(), w, h, px)
+                                        })
+                                        .collect()
+                                });
+                            w.post(&HostToVm::Textures(textures));
                             for (name, content) in &bundle.scripts {
                                 w.post(&HostToVm::Load {
                                     name: name.clone(),
@@ -2588,6 +2626,69 @@ pub fn core_console_command(core: &mut Core, com_in: &str, catcher: Option<&Rece
 }
 
 impl Core {
+    /// `quit(1)`: drop the app for the queued one, or the boot app.
+    fn load_next(&mut self, catcher: &Receiver<MainPacket>) {
+        // Take (read + clear) the queued load. The clear must NOT precede the
+        // read: a stray `pending_load = None` used to null it first, so every
+        // arg/dropped .game.png fell through to load_empty.
+        match self.global.pending_load.take() {
+            Some(to_load) => {
+                self.log(LogType::Sys, &format!("load {}", to_load));
+                crate::command::hard_reset(self);
+                drain_stray_messages(catcher);
+                crate::command::load_app(self, Some(&to_load), None, None, None);
+            }
+            _ => {
+                crate::command::hard_reset(self);
+                drain_stray_messages(catcher);
+                crate::command::load_empty(self);
+            }
+        }
+    }
+
+    /// Carry out a leave the overlays were holding up, once none does.
+    fn leave_step(&mut self, catcher: &Receiver<MainPacket>) {
+        let Some(what) = self.leave_ready() else {
+            return;
+        };
+        use crate::command::Leave;
+        self.leave_free = true;
+        match what {
+            Leave::Quit => self.requests.push(crate::host::Request::Quit),
+            Leave::Next => {
+                self.load_next(catcher);
+                self.global.is_state_changed = true;
+            }
+            Leave::Console(cmd) => {
+                if let Err(e) = crate::command::run_con_sys(self, &cmd, Some(catcher)) {
+                    self.log(LogType::CoreError, &format!("{}: {}", cmd, e));
+                }
+            }
+        }
+        self.leave_free = false;
+    }
+}
+
+#[cfg(feature = "headed")]
+impl Core {
+    /// `attr().form`: "desk", "phone" or "tablet". `CHOR_FORM` overrides it
+    /// on a desktop, to try a phone's layout in a window.
+    pub fn form(&self) -> &'static str {
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+        match std::env::var("CHOR_FORM").as_deref() {
+            Ok("phone") => return "phone",
+            Ok("tablet") => return "tablet",
+            _ => {}
+        }
+        types::form(
+            cfg!(any(target_os = "android", target_os = "ios")),
+            (self.gfx.size.width, self.gfx.size.height),
+            self.gfx.scale as f32,
+        )
+    }
+}
+
+impl Core {
     /// Apply one `VmToHost` message from the web worker to the main-thread engine
     /// (wasm). The worker owns the VM; these messages are how its effects reach
     /// wgpu. Spawn builds a render entity from the delivered `LuaEnt` mirror; Cam
@@ -3657,6 +3758,9 @@ impl Core {
                 if let Some(img) = image::RgbaImage::from_raw(w, h, px) {
                     // Registers a new texture (or overlays an existing one) in the
                     // atlas, then re-uploads it to the GPU.
+                    // An existing slot only needs its own pixels uploaded; a
+                    // new texture may have moved things, so that sends the lot.
+                    let existed = self.tex_manager.get_tex_or_not(&name).is_some();
                     self.tex_manager.overwrite_texture(
                         &name,
                         img,
@@ -3664,8 +3768,28 @@ impl Core {
                         0,
                         &mut self.loggy,
                     );
-                    self.tex_manager
-                        .refinalize(&self.gfx.queue, &self.gfx.master_texture);
+                    if !existed
+                        || !self.tex_manager.refinalize_tex(
+                            &self.gfx.queue,
+                            &self.gfx.master_texture,
+                            &name,
+                        )
+                    {
+                        self.tex_manager
+                            .refinalize(&self.gfx.queue, &self.gfx.master_texture);
+                    }
+                }
+            }
+            VmToHost::SetImgPart { name, x, y, w, h, px } => {
+                #[cfg(feature = "headed")]
+                if let Some(part) = image::RgbaImage::from_raw(w, h, px) {
+                    if let Some(rect) = self.tex_manager.patch_texture(&name, x, y, &part) {
+                        self.tex_manager.upload_rect(
+                            &self.gfx.queue,
+                            &self.gfx.master_texture,
+                            rect,
+                        );
+                    }
                 }
             }
             VmToHost::EntUpdate(xforms) => {
@@ -3973,6 +4097,22 @@ impl Core {
                     #[cfg(feature = "headed")]
                     self.log_check(tx.send(self.tex_manager.get_img(&s)));
                 }
+                MainCommmand::SetImgPart(s, x, y, part) => {
+                    #[cfg(feature = "headed")]
+                    {
+                        // (as for SetImg: drawn over by the app, no longer its file)
+                        if !self.bundle_manager.is_overlay(id) {
+                            self.tex_manager.sources.remove(&s);
+                        }
+                        if let Some(rect) = self.tex_manager.patch_texture(&s, x, y, &part) {
+                            self.tex_manager.upload_rect(
+                                &self.gfx.queue,
+                                &self.gfx.master_texture,
+                                rect,
+                            );
+                        }
+                    }
+                }
                 MainCommmand::SetImg(s, im, tx) => {
                     #[cfg(feature = "headed")]
                     {
@@ -4095,7 +4235,8 @@ impl Core {
                             (self.gfx.size.width, self.gfx.size.height),
                             (self.gui.size[0], self.gui.size[1]),
                         )
-                        .with_inset(self.global.safe_inset);
+                        .with_inset(self.global.safe_inset)
+                        .with_display(self.gfx.scale as f32, self.form());
                     #[cfg(not(feature = "headed"))]
                     let t = GlobalMap::new(OS, 60., resolution);
                     self.log_check(tx.send(t));
@@ -4237,6 +4378,25 @@ impl Core {
                     };
                     self.log_check(tx.send(res));
                 }
+                MainCommmand::WriteBytes(file, contents, tx) => {
+                    let res = match self.cart_files_dir() {
+                        Some(dir) => {
+                            match crate::file_util::write_file_bytes_scrubbed(&dir, &file, &contents)
+                            {
+                                Ok(()) => true,
+                                Err(e) => {
+                                    self.log(LogType::IoError, &format!("!!{}", e));
+                                    false
+                                }
+                            }
+                        }
+                        None => {
+                            self.log(LogType::IoError, &format!("!! No relative path access"));
+                            false
+                        }
+                    };
+                    self.log_check(tx.send(res));
+                }
                 // The `app.*` family: an overlay reaching into the app beneath it.
                 //
                 // Every arm resolves the target through `overlay_edit_target`, which
@@ -4355,11 +4515,7 @@ impl Core {
                 MainCommmand::AppPause(on) => {
                     // Not `overlay_edit_target`: that wants the app's directory,
                     // and an app loaded from a payload has none but can still pause.
-                    if self.bundle_manager.is_overlay(id) {
-                        if let Some(target) = self.bundle_manager.edit_target() {
-                            self.bundle_manager.set_paused(target, on);
-                        }
-                    }
+                    self.bundle_manager.hold_pause(id, on);
                 }
                 MainCommmand::AppDrive(on) => {
                     if self.bundle_manager.is_overlay(id) {
@@ -4406,6 +4562,16 @@ impl Core {
                 }
                 MainCommmand::AppClose => {
                     crate::command::close_overlay(self, id);
+                    self.leave_step(catcher);
+                }
+                MainCommmand::AppStay => {
+                    if self.bundle_manager.is_overlay(id) {
+                        self.leaving = None;
+                    }
+                }
+                MainCommmand::CloseAnswer(ok) => {
+                    self.leave_answer(id, ok);
+                    self.leave_step(catcher);
                 }
                 MainCommmand::AppSwap(file, contents, tx) => {
                     let out = self.app_swap(id, &file, &contents);
@@ -4517,24 +4683,8 @@ impl Core {
                 }
                 MainCommmand::Quit(u) => {
                     if u > 0 {
-                        // Take (read + clear) the queued load. The clear must NOT
-                        // precede the read — a stray `pending_load = None` here
-                        // used to null it first, so every arg/dropped .game.png
-                        // fell through to load_empty and "no bundle" loaded.
-                        match self.global.pending_load.take() {
-                            Some(to_load) => {
-                                self.log(LogType::Sys, &format!("load {}", to_load));
-                                crate::command::hard_reset(self);
-                                drain_stray_messages(catcher);
-
-                                crate::command::load_app(self, Some(&to_load), None, None, None);
-                            }
-                            _ => {
-                                //DEV if a load quit is triggered and then the lua context spams it too fast it technically quits to empty comnsole. should ahve it be code based or not trigger too quickly
-                                crate::command::hard_reset(self);
-                                drain_stray_messages(catcher);
-                                crate::command::load_empty(self);
-                            }
+                        if self.may_leave(crate::command::Leave::Next) {
+                            self.load_next(catcher);
                         }
                     } else {
                         self.global.state_changes.push(StateChange::Quit);
@@ -4565,6 +4715,7 @@ impl Core {
                 MainCommmand::Open => {
                     self.requests.push(crate::host::Request::Open);
                 }
+                MainCommmand::Stow(slot, data) => self.keep_save(slot, data),
                 MainCommmand::HostSend(s) => {
                     crate::host::push_capped(&mut self.host.outbox, s);
                 }

@@ -54,14 +54,14 @@ function loop()
 		-- used to build nothing at all while reporting success.
 		mod("probequad", { q = { { 0, 0, 0 }, { 1, 0, 0 }, { 1, 0, 1 }, { 0, 0, 1 } } })
 		ok("quad mesh", make("probequad", 0, 6, 0) ~= nil, true)
-		ok("quad mesh exists", #gmod("probequad"), 1)
+		ok("quad mesh exists", #mod("probequad"), 1)
 		mod("probetri", {
 			v = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1 } },
 			i = { 0, 1, 2 },
 			u = { { 0, 0 }, { 1, 0 }, { 0, 1 } },
 		})
 		ok("vertex mesh", make("probetri", 2, 6, 0) ~= nil, true)
-		ok("vertex mesh exists", #gmod("probetri"), 1)
+		ok("vertex mesh exists", #mod("probetri"), 1)
 	elseif step == 60 then
 		cout("done, failures:", fails)
 	end

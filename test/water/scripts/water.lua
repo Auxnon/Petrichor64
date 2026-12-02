@@ -5,20 +5,20 @@ sky:fill('5fcde4')
 
 function waver(i)
     w:fill('04A')
-    w:img(under, i * 2, 0)
-    w:img(under, 32 + i * 2, 0)
-    w:img(ripple, i * 2, i * 2)
-    w:img(ripple, -32 + i * 2, i * 2)
-    w:img(ripple, -32 + i * 2, -32 + i * 2)
-    w:img(ripple, i * 2, -32 + i * 2)
+    w:blit(under, i * 2, 0)
+    w:blit(under, 32 + i * 2, 0)
+    w:blit(ripple, i * 2, i * 2)
+    w:blit(ripple, -32 + i * 2, i * 2)
+    w:blit(ripple, -32 + i * 2, -32 + i * 2)
+    w:blit(ripple, i * 2, -32 + i * 2)
 
     tex("wave1", w)
 end
 
 function main()
-    w = nimg(32, 32)
+    w = img(32, 32)
     w:fill('04A')
-    ripple = gimg("water")
+    ripple = tex("water")
     under = ripple:copy()
     under:fill('000', '5fcde4')
     wmove = 0
@@ -27,8 +27,8 @@ function main()
     -- local a = {}
     -- for i = 1, 5 do
     --     local w1 = w:copy()
-    --     w1:img(ripple, i * 2, i * 2)
-    --     w1:img(under, i * 3, 0)
+    --     w1:blit(ripple, i * 2, i * 2)
+    --     w1:blit(under, i * 3, 0)
     --     local n = 'wave' .. i
     --     a[i] = n
     --     tex(n, w1)
@@ -37,7 +37,7 @@ function main()
 
     example = make('example', rnd() * 3. - 1.5, 12, rnd() * 3. - 1.5)
 
-    local im = nimg(16, 16)
+    local im = img(16, 16)
     im:fill('CC8')
     tex('generated', im)
     generated = make('generated', 0, 9, -1.1)

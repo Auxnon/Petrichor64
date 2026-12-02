@@ -64,6 +64,14 @@ impl Instance {
         // The boot console is `chor`'s; a host opens it if it wants one.
         core.global.console = false;
         core.gui.disable_console();
+        for (slot, data) in opts.saves {
+            if crate::stow::slot_name(Some(&slot)).is_ok() {
+                core.model_manager
+                    .rig
+                    .saves
+                    .set(&slot, Some(std::sync::Arc::new(data)));
+            }
+        }
         let mut inst = Self::wrap(core, catcher);
         inst.resize(opts.size, opts.scale);
         inst.load(opts.cart)?;
@@ -525,7 +533,7 @@ fn state_changes(c: &mut Core, catcher: Option<&Receiver<MainPacket>>) {
                     StateChange::Resized => {
                         c.debounced_resize();
                     }
-                    StateChange::Quit => c.requests.push(Request::Quit),
+                    StateChange::Quit => c.quit(),
                     // `chor`'s boot: the config file, then the command line.
                     // Nothing else queues it.
                     StateChange::Config => {

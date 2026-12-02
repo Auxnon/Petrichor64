@@ -171,11 +171,11 @@ end
 
 function build_canvas()
 	pick_image_size()
-	canvas = nimg(img_w, img_h)
+	canvas = img(img_w, img_h)
 	canvas:fill(PAPER)
 	tex(CANVAS_TEX, canvas)
 
-	local fr = nimg(8, 8)
+	local fr = img(8, 8)
 	fr:fill("221")
 	tex(FRAME_TEX, fr)
 

@@ -1,8 +1,8 @@
 ## image (userdata)
 
-An image instance ties to image raster userdata hosted inside the lua context. Simple draw commands can be used to edit and animate in real time and then rendered on to a texture via the `tex` command. True live editing of a texture is currently only possible by editing the `gui` and `sky` constants. These constants are always in global scope by default and called such as `gui:text("test")` or `sky:fill("F00")`. Additionally a new image can be created via `nimg` and then set to a texture via `tex` for similar effect.
+An image instance ties to image raster userdata hosted inside the lua context. Simple draw commands can be used to edit and animate in real time and then rendered on to a texture via the `tex` command. True live editing of a texture is currently only possible by editing the `gui` and `sky` constants. These constants are always in global scope by default and called such as `gui:text("test")` or `sky:fill("F00")`. Additionally a new image can be created via [img](#img) and then set to a texture via `tex` for similar effect.
 
-> The image type is not to be confused with the `img` method on the image type itself, as it can be used independently as `img` which is really an alias for `gui:img`
+> Drawing one image onto another is the `blit` method (`gui:blit(image, x, y)`). Before Codex 4 it was called `img`, which is now only the global that makes a new image: see [img](#img)
 
 ### Image fields
 
@@ -41,14 +41,14 @@ marginally more expensive filled rectangle with the ability to round the edges
 im:rrect(x,y,width,height,ro,"000")
 ```
 
-### img
+### blit
 
-draw another image on this image, optionally zoomed by a whole number (nearest-neighbour, so pixel art stays crisp)
+draw another image on this image, optionally zoomed by a whole number (nearest-neighbour, so pixel art stays crisp). The global `blit(...)` is short for `gui:blit(...)`. Before Codex 4 this was `img`
 
 ```lua
---- @field img fun(self:image, source_image:image, x?:gunit, y?:gunit, scale?:integer)
-im:img(source_image,x,y)
-gui:img(sprite,10,10,4) -- 4x bigger
+--- @field blit fun(self:image, source_image:image, x?:gunit, y?:gunit, scale?:integer)
+im:blit(source_image,x,y)
+gui:blit(sprite,10,10,4) -- 4x bigger
 ```
 
 ### get
@@ -102,7 +102,7 @@ im:fill("F0F")
 
 ### copy
 
-clones image to a new image userdata instance (it used to return nil)
+clones image to a new image userdata instance (it used to return nil). The copy has no name, even if the original was made by `img('name', w, h)` or `tex('name')`, so writing it to a texture takes `tex('name', copy)`
 
 ```lua
 --- @field copy fun(self:image):image

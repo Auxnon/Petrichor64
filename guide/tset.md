@@ -1,16 +1,16 @@
-## tileset
+## tset
 
 _mesh tiles together_
 
 ```lua
 ---@type fun(name:string, tiles:string[]|nil, opts?:{look?:'block'|'smooth', pieces?:table<string|integer, string>})
-function tileset(name, tiles, opts) end
+function tset(name, tiles, opts) end
 ```
 
 Tiles in a tileset are drawn together on the _dual grid_ instead of as one cube
 each: every 2×2×2 group of neighbouring cells becomes one _piece_, picked by
 which of its 8 cells are solid (the _case_). The tiles themselves don't change —
-`istile`, `gtile`, rays and collision still see cubes.
+reading a cell with `tile(x, y, z)`, rays and collision still see cubes.
 
 - `tiles` — the tile textures that belong to the set. A tile in two sets belongs
   to the later one. `nil` or `{}` removes the set.
@@ -34,12 +34,12 @@ Every solid tile counts toward the case, in the set or not, so a set never
 leaves a hole against other tiles. Model tiles never join a set.
 
 ```lua
-tileset('hills', { 'grass', 'dirt' }, { look = 'smooth' })
-tileset('walls', { 'brick' }, {
+tset('hills', { 'grass', 'dirt' }, { look = 'smooth' })
+tset('walls', { 'brick' }, {
   pieces = {
     ['1111 0000'] = 'wall_floor', -- the bottom half solid
     ['1100 1100'] = 'wall_side',  -- the -y half solid; turns cover the others
   },
 })
-tileset('hills') -- back to plain cubes
+tset('hills') -- back to plain cubes
 ```

@@ -1,6 +1,6 @@
 sky()
 fill("544e68")
-dimg(gimg("twilight"))
+dimg(tex("twilight"))
 text("MakeAvoy", 0, 180)
 -- line(.85, .85, 1, .85)
 -- line(.85, .85, .85, 1)
@@ -16,7 +16,7 @@ attr {
     modernize = 0,
     resolution = 720
 }
-local title = gimg("title")
+local title = tex("title")
 
 
 function tern(cond, T, F)
@@ -125,7 +125,7 @@ function main()
     }
     logo()
 
-    -- local im = gimg("example")
+    -- local im = tex("example")
     -- for i = 1, #im.data do
     --     log("#" .. im.data[i])
     -- end

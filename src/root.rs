@@ -95,12 +95,19 @@ pub struct Core {
     /// grab the pointer, hide the cursor. The host takes them with
     /// `Instance::requests` (with the ones `Gfx` queued) and decides.
     pub requests: Vec<crate::host::Request>,
+    /// The folder the running cart's `stow`ed slots are kept in, when the
+    /// policy keeps them in one (`open_saves`).
+    pub save_dir: Option<std::path::PathBuf>,
     /// The host channel's main-thread end (`host_post` / `host_take`).
     pub host: crate::host::HostLink,
     /// What `app.swap` last applied to each script of an edited app, by
     /// (bundle, path): the source its VM is really running, which the next swap
     /// is compared against. Empty until an editor swaps something.
     pub live_src: std::collections::HashMap<(u8, String), String>,
+    /// A quit, load or reset held until the overlays agree (`may_leave`).
+    pub leaving: Option<crate::command::Leaving>,
+    /// Set while a held leave is carried out, so it isn't asked about again.
+    pub leave_free: bool,
     /// The gear and command strip (strip.rs).
     pub strip: crate::strip::State,
 }
@@ -321,8 +328,11 @@ impl<'core> Core {
             bundle_manager: BundleManager::new(),
             policy: policy,
             requests: Vec::new(),
+            save_dir: None,
             host: Default::default(),
             live_src: Default::default(),
+            leaving: None,
+            leave_free: false,
             strip: Default::default(),
             loggy,
             gfx,
@@ -423,8 +433,11 @@ impl<'core> Core {
             bundle_manager: BundleManager::new(),
             policy: crate::host::Policy::open(),
             requests: Vec::new(),
+            save_dir: None,
             host: Default::default(),
             live_src: Default::default(),
+            leaving: None,
+            leave_free: false,
             strip: Default::default(),
             loggy,
             completed_bundles: FxHashMap::default(),
@@ -746,6 +759,44 @@ impl Core {
     }
 
     /// Where the cart's `io.get`/`io.set`/`glb` paths resolve (`Policy::files_dir`).
+    /// A cart is loading: find its saves and put them where `pull` reads.
+    pub(crate) fn open_saves(&mut self, cart: Option<&str>) {
+        use crate::host::SaveTo;
+        self.save_dir = match &self.policy.saves {
+            SaveTo::Engine => crate::stow::default_dir(cart.unwrap_or("")),
+            SaveTo::Folder(dir) => Some(dir.clone()),
+            // a host's slots were handed over with the instance
+            SaveTo::Host | SaveTo::Nowhere => return,
+        };
+        match &self.save_dir {
+            Some(dir) => self.model_manager.rig.saves.load_dir(dir),
+            None => self.model_manager.rig.saves.clear(),
+        }
+    }
+
+    /// `stow` on the main thread: keep the slot beyond this run.
+    pub(crate) fn keep_save(&mut self, slot: String, data: Option<std::sync::Arc<Vec<u8>>>) {
+        use crate::host::SaveTo;
+        match self.policy.saves {
+            SaveTo::Nowhere => {}
+            SaveTo::Host => self.requests.push(crate::host::Request::Stow {
+                slot,
+                data: data.map(|d| d.to_vec()),
+            }),
+            SaveTo::Engine | SaveTo::Folder(_) => {
+                let Some(dir) = self.save_dir.clone() else {
+                    self.loggy.log(LogType::IoError, "nowhere to keep saved data");
+                    return;
+                };
+                if let Err(e) = crate::stow::write_slot(&dir, &slot, data.as_ref().map(|d| d.as_slice()))
+                {
+                    self.loggy
+                        .log(LogType::IoError, &format!("saving {slot}: {e}"));
+                }
+            }
+        }
+    }
+
     pub(crate) fn cart_files_dir(&mut self) -> Option<String> {
         let dir = self.bundle_manager.get_main_bundle().get_directory();
         self.policy.files_dir(dir)

@@ -79,6 +79,9 @@ pub enum LuaTalk {
     /// A call from the host (`Instance::call`): run the cart's global of that
     /// name with these arguments.
     Call(String, Vec<crate::host::Arg>),
+    /// The engine means to shut this overlay down: run its `close` global and
+    /// send back whether it agreed (`MainCommmand::CloseAnswer`).
+    Close,
 }
 
 /// What silt's function-only hot swap did with an edited script.
@@ -665,6 +668,15 @@ impl<'lt> LuaCore {
         Ok(())
     }
 
+    /// Ask an overlay whether it may be shut down. False when there is no Lua
+    /// thread to ask.
+    pub fn ask_close(&self) -> bool {
+        match &self.to_lua_tx {
+            Some(ltx) => ltx.send(LuaTalk::Close).is_ok(),
+            None => false,
+        }
+    }
+
     /// Call a global of the cart by name ahead of its next loop. Hands the call
     /// back when there's no Lua thread to take it, for the caller to keep.
     pub fn call_named(
@@ -1026,6 +1038,22 @@ pub(crate) fn handle_lua_talk<'gc, 'a>(
                 let s = error_string(e.into(), &ctx.scripts);
                 ctx.loggy.send((LogType::LuaError, s))?;
             }
+        }
+        // No `close` global, or one that throws, is a yes: only a plain
+        // `false` holds the engine up.
+        LuaTalk::Close => {
+            let args = crate::silt_str::LArgs(vec![]);
+            let ok = match vm.call_global(mc, "close", args) {
+                None => true,
+                Some(Ok(v)) => !matches!(v, ExVal::Bool(false)),
+                Some(Err(e)) => {
+                    let s = error_string(e.into(), &ctx.scripts);
+                    ctx.loggy.send((LogType::LuaError, s))?;
+                    true
+                }
+            };
+            ctx.async_sender
+                .send((ctx.bundle_id, MainCommmand::CloseAnswer(ok)))?;
         }
     }
     Ok(false)

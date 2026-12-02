@@ -492,9 +492,11 @@ impl Gui {
             let sys_ref = &mut *sys_im;
             image::imageops::replace(sys_ref, &im, 0, 0);
 
+            // below the status bar and right of a cutout
+            let (left, top) = self.bars();
             for (i, line) in self.console_string.lines().enumerate() {
-                let y = i as i64 * (LETTER_SIZE as i64 + 2);
-                let mut x = (LETTER_SIZE) as i64;
+                let y = top as i64 + i as i64 * (LETTER_SIZE as i64 + 2);
+                let mut x = left as i64 + (LETTER_SIZE) as i64;
                 for c in line.chars() {
                     let mut ind = c as u32;
 
@@ -532,18 +534,27 @@ impl Gui {
         self.system_layer.dirty = true;
     }
 
+    /// The system's bars at the left and top edges in gui pixels, which text
+    /// on the system layer starts clear of. Zero off a phone.
+    fn bars(&self) -> (u32, u32) {
+        self.chrome.as_ref().map_or((0, 0), |c| (c.left, c.top))
+    }
+
     pub fn get_console_size(&self) -> (u32, u32) {
-        let rows = self.size[1] / (LETTER_SIZE + 1) - 8;
+        let (left, top) = self.bars();
+        let right = self.chrome.as_ref().map_or(0, |c| c.right);
+        let rows = (self.size[1].saturating_sub(top) / (LETTER_SIZE + 1)).saturating_sub(8);
         // With the strip out (and maybe a keyboard under it) the console
         // keeps to the rows above it. Lines are LETTER_SIZE + 2 apart.
         let rows = match &self.chrome {
             Some(c) if c.open => {
-                let fit = crate::strip::top(c) / (LETTER_SIZE + 2);
+                let fit = crate::strip::top(c).saturating_sub(top) / (LETTER_SIZE + 2);
                 rows.min(fit.saturating_sub(1)).max(2)
             }
             _ => rows,
         };
-        ((self.size[0] / (LETTER_SIZE + 1) - 2), rows)
+        let wide = self.size[0].saturating_sub(left + right);
+        ((wide / (LETTER_SIZE + 1)).saturating_sub(2).max(1), rows)
     }
 
     #[cfg(feature = "headed")]
@@ -829,6 +840,7 @@ impl Gui {
         let mut should = false;
         let mut i = 0;
         if self.notifcations_enabled {
+            let (bar_left, bar_top) = self.bars();
             self.active_notifs.retain_mut(|n| {
                 n.lifetime -= 1;
                 if force || n.dest != n.position {
@@ -860,8 +872,8 @@ impl Gui {
                                 sys_ref,
                                 &self.letters,
                                 &n.message,
-                                0,
-                                n.position,
+                                bar_left as i32,
+                                n.position as i32 + bar_top as i32,
                                 if i % 2 == 0 {
                                     vec4(1., 0., 1., 1.)
                                 } else {

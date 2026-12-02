@@ -1,10 +1,10 @@
 -- Codex 3.0.0 "Artichoke"
 sky:fill('FF5')
 function main()
-    local one = nimg(16, 16)
+    local one = img(16, 16)
     one:fill('F00')
     tex("one", one)
-    local two = nimg(16, 16)
+    local two = img(16, 16)
     two:fill('0F0')
     tex("two", two)
     anim("blink", { "one", "two" })

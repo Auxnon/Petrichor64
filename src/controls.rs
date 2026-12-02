@@ -96,7 +96,7 @@ pub fn controls_evaluate(
             } else if key_pressed(KeyCode::KeyR) {
                 crate::command::reload(core, core.bundle_manager.console_bundle_target);
             } else if key_pressed(KeyCode::Escape) || key_pressed(KeyCode::KeyW) {
-                core.requests.push(crate::host::Request::Quit);
+                core.quit();
             } else if key_pressed(KeyCode::Enter) {
                 core.toggle_fullscreen();
                 core.global.fullscreen_state = core.global.fullscreen;
@@ -178,7 +178,7 @@ pub fn controls_evaluate(
                     }
                 }
             } else if key_pressed(KeyCode::KeyW) {
-                core.requests.push(crate::host::Request::Quit);
+                core.quit();
             }
         }
     }

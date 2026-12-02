@@ -215,6 +215,7 @@ impl Host {
                 let inst = Instance::new(
                     &gpu,
                     Options {
+                        saves: vec![],
                         cart,
                         size: (rect[2], rect[3]),
                         scale,

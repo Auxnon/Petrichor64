@@ -85,23 +85,23 @@ Any entity can own its own tile grid — an independent set of tiles that moves
 and rotates with the entity instead of being locked to the static world grid.
 Riding one is a script decision (read a [hit.grid](#hitgrid) result yourself,
 `group()` if you want it to carry a passenger) — nothing here auto-attaches
-anything. These mirror the world's own `tile`/`dtile`/`istile`/`gtile`/`ftile`
-natives exactly, just scoped to `self` (a grid-less entity's query methods
-return `nil`, not an error):
+anything. `ent:tile` takes every form the world's own [tile](#tile) does, just
+scoped to `self` (a grid-less entity's query methods return `nil`, not an
+error):
 
 - `ent:tile(asset: string, x, y, z: integer, rot?: integer)` - set (or, with an
   empty `asset`, clear) one tile in this entity's own grid, in the entity's
-  local tile-index space
-- `ent:dtile(x?, y?, z?: integer)` - drop one local chunk (32×32×32 tiles), or
-  with no args, clear the whole grid
-- `ent:istile(x, y, z: integer): boolean|nil` - is there a tile at this local
-  index (`nil` if this entity has no grid)
-- `ent:gtile(x, y, z: integer): string|nil` - the tile's asset name (`""` if
-  empty, `nil` if this entity has no grid)
-- `ent:ftile(target: string, x, y, z, dx, dy, dz: integer): number[3]|table` -
-  step from `(x,y,z)` by `(dx,dy,dz)` up to 100 times, return the first local
-  index matching `target` (or, with `target = ""`, the first empty cell); `{}`
-  if nothing is found
+  local tile-index space. A nested table in place of `asset` sets a whole
+  region at once, as `tile` does
+- `ent:tile(x, y, z: integer): string|nil` - the name of the tile at this
+  local index, or `nil` if the cell is empty or this entity has no grid
+- `ent:tile(nil, x, y, z, w, h, d: integer)` - empty a box of cells; without
+  the size, one cell
+- `ent:tile()` - clear the whole grid
+- `ent:ray(name, from, dir, grid?)` - the first tile of this grid along a
+  line given in world space (or, with a last `true`, in the grid's own
+  cells), as a `vec3` grid cell or `nil`. See [hit.ray](#hitray). Like the
+  world's `tile`, every `ent:tile` form takes a `vec3` in place of `x, y, z`
 
 A grid's tiles stay a fixed 16-unit cube, same as the world grid — they don't
 scale with `size`/`scale`/`offset`. See [hit.grid](#hitgrid) for how other

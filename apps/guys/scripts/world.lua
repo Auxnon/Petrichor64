@@ -46,7 +46,7 @@ CLUSTER_Y1 = 1
 CLUSTER_Z = 4
 
 function build_ground()
-	local te = nimg(1, 1)
+	local te = img(1, 1)
 	te:fill('ff0')
 	tex('ground', te)
 	local x = 0

@@ -12,7 +12,7 @@ The counterpart to [gui](#gui), this operates on the back or skybox raster. Must
 ```lua
 sky:fill("0FF")
 for i=0,20 do
-    sky:img(gimg("cloud"),rnd(),rnd())
--- it's faster to set gimg to a variable but oh well
+    sky:blit(tex("cloud"),rnd(),rnd())
+-- it's faster to set tex("cloud") to a variable but oh well
 end
 ```

@@ -8,7 +8,7 @@ tag = "" .. irnd(9) .. irnd(9) .. irnd(9) .. irnd(9)
 
 who = {}
 function make_panel(id)
-    local im = nimg(128, 64)
+    local im = img(128, 64)
     color = { rnd(.5, 1), rnd(.5, 1), rnd(.5, 1) }
     im:fill(color)
     im:text("...", 0, 0, "000")

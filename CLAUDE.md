@@ -13,6 +13,12 @@ terse and console-friendly (it's a fantasy-console engine).
   `make`, `mute`, `lamp`, `fog`, `song`, `anim`, `attr`.
 - **Fun / rootword shortcuts are fine** when they read well: `mus` = mouse
   (Latin *mūs*), `flr` = floor, `rnd` = random, `img` families, etc.
+- **One noun, and the arguments say read or write**, not a `g`/`n` prefixed
+  twin: `tex('name', image)` sets and `tex('name')` gets, `img(w, h)` makes,
+  `mod('name', data)` sets and `mod('search')` lists (as `chnk` does). The
+  old `gimg`, `nimg` and `gmod` are gone (Codex 4), with no aliases: the
+  engine has one user, so a rename is a clean break plus a line in
+  `MIGRATION.md` and a codex bump (`asset::get_codex_version_string`).
 - If you genuinely can't find a good 3–4 letter name, make it **as short as
   possible and get the user's approval before adding it** — don't ship a long
   name silently.
@@ -21,8 +27,33 @@ New commands: add the `lua!("name", …)` native in `src/command.rs` **and** a
 matching `guide/<name>.md` (the macro `include_bytes!`s it in debug builds, so a
 missing doc fails the build).
 
-Long names predating this rule (candidates to shorten with approval): the
-tile family `gtile`/`ftile`/`dtile`/`istile`, plus `chord`, `instr`, `empty`.
+Long names predating this rule (candidates to shorten with approval):
+`chord`, `instr`, `sounds`, `touches`, `unwrap`, `mgrab`.
+
+## Images can carry a texture name (`LuaImg::name`)
+
+`img('name', w, h)` and `tex('name')` set it, and `tex(image)` writes the image
+back under it. `image:copy()` drops it (`LuaImg::clone`). It lives on the Lua
+thread only: nothing sends it to the main thread or the web worker, and an
+image is never uploaded by drawing on it, only by a `tex` call.
+
+A named image also tracks the box drawn in since it last went out under its
+name (`LuaImg::touch`, `pending`, `sent_as`), and `command::push_tex` sends
+just that box (`MainCommmand::SetImgPart`, `VmToHost::SetImgPart` on the web,
+`TexManager::patch_texture` + `upload_rect`), or nothing. A new image method
+that writes pixels must call `touch` (or `touch_all`), not set `dirty` itself,
+or its edits never reach the texture. Uploads read their rows straight out of
+the CPU atlas (`upload_rect`); don't crop to a temporary image first.
+
+Drawing an image onto another is the `blit` method, with a global `blit` short
+for `gui:blit` (the Lua patch at the end of `init_lua_sys`). `img` is only
+the native that makes an image.
+
+On the web `tex('name')` can't wait on main, so the worker keeps its own copy
+of every texture (`texture::Mirror` in `Rig::textures`): main posts them all
+once before the scripts (`HostToVm::Textures`), and `push_tex` applies the
+VM's own writes to it. Textures main gains later by another route (a model
+loaded after boot) are not in it.
 
 ## World axis convention
 
@@ -115,7 +146,7 @@ drove these lives outside the repo at `~/projects/model-chor`.
 
 They used to block on a rendezvous ack, which cost a full main-loop pass per call.
 Commands from one Lua thread reach the main thread in order over one channel, so
-a following `make()`/`gmod()`/`mod()` already sees the result; the ack slot is now
+a following `make()`/`mod()` already sees the result; the ack slot is now
 buffered and unread. If you add a native that must observe main-thread state,
 give it its own reply channel and wait on that — don't reintroduce the ack here.
 
@@ -202,7 +233,71 @@ arrives. It is gated on `Policy::load_apps`. The boot app (`apps/logo`, packed
 to `logo.game.png` and embedded: repack it after editing, `tests/host.rs`
 runs the packed copy) calls it when its console is clicked.
 
+## Tile regions, chunks and saves (`chnk.rs`, `stow.rs`)
+
+`tile` takes a name, a nested region table (`command::tile_batch`, sent as one
+`TileCommand::Fill`) or a `chnk` userdata (`TileCommand::Place`). None of the
+tile writes are answered by the world thread: commands from a Lua thread arrive
+in order, so a read after them is already right. Don't add an ack back.
+
+A `chnk` (`chnk::Chnk`, userdata `lua_chnk::LuaChnk`) is a box of any size
+stored as runs over a name palette; `SKIP` cells are holes, `CLEAR` cells empty
+what they land on. Its file form is `Chnk::encode` (`.chunk`). Bundled ones
+are `.chunk` files in `assets/` (not a folder of their own, so the packer,
+unpacker and web loader needed nothing new): the asset loaders decode them
+into `Rig::chunks`, which the Lua threads already share, and on the web main
+posts them to the worker (`HostToVm::Chunks`).
+
+`stow`/`pull` (`stow.rs`) keep every slot of the running cart encoded in
+`Rig::saves`, so `pull` never waits; `async_load_app` fills it
+(`Core::open_saves`) for the cart itself, not for overlays. `stow` also sends
+`MainCommmand::Stow`, and `Core::keep_save` writes the slot's file or pushes
+`Request::Stow`, by `Policy::saves` (`host::SaveTo`). Not done: the web keeps
+nothing between sessions (the plan is IndexedDB read before `Main` and posted
+to the worker like chunks, written on `VmToHost` from the worker's `Stow`),
+and `chnk(x, y, z, w, h, d)` errors there, as the worker can't read tiles back
+mid-script.
+
+`tile` is also the reader and the eraser (`gtile`, `istile` and `dtile` are
+gone): a number first reads a cell, `nil` with a size clears a box
+(`command::clear_box`, a one-run `chnk` of `CLEAR` sent as a `Place`), and no
+arguments clears everything. `ent:tile` takes the same forms on its own grid.
+`ftile` became `hit.ray` and `ent:ftile` became `ent:ray` (world space in, a
+grid cell out; a last `true` for grid space in). `hit.ray` reads its start
+and direction with `command::point_arg` (three numbers, a `vec3`, a table, or
+for the start an entity's position); a whole-number direction is the old
+stepping search (`TileCommand::First`), anything else a ray whose cells are
+worked out on the Lua thread (`world::cells_on_ray`) and checked in one
+`TileCommand::Along`. Both return the cell as a `vec3` (`command::cell_value`), and
+`tile`/`ent:tile` take a `vec3` wherever x, y, z go (`command::spread_point`
+writes it out before the forms are told apart).
+
+A debug build moves whole 32³ storage chunks (a quarter megabyte each) through
+the stack when meshing; a test that places tiles needs a bigger stack than a
+test thread's (see `tile_regions` in `tests/host.rs`).
+
 ## Built-in tools (`src/builtin.rs`, `build.rs` `editors`)
+
+Only one overlay is awake at a time. A tool's key or strip icon puts it to
+**sleep** and wakes it (`Core::sleep_overlay`, `wake_overlay`,
+`Bundle::asleep`); opening another puts the rest to sleep. A sleeping overlay
+keeps its VM but is left out of `layer_order` (so no gui layer, no entities
+drawn), `input_owner` and `call_loop`, gives the view back (`drove`) and lets
+go of the app's pause (`holds_pause`, `BundleManager::sync_pause`: the app is
+frozen exactly while an awake overlay holds it). It closes for good by
+`app.close()`, the console's `overlay off`, or when the app is left.
+
+Ctrl+R (`command::reload`, a soft reset) keeps overlays; awake ones get their
+`wake()` global called after it, sleeping ones when they wake, since a reload
+drops their models. Leaving the app (quit, `quit(1)`, console `load`, `exit`,
+`reset`, `new`) goes through `Core::may_leave(Leave)`: every overlay is asked
+on its Lua thread (`LuaTalk::Close` runs its `close()` global, answered by
+`MainCommmand::CloseAnswer`, never waited on), and the leave is kept in
+`core.leaving` until none refuses. A refuser is woken to ask its question and
+ends it with `app.close()` (the leave carries on, `Core::leave_step`) or
+`app.stay()` (dropped). A new way out of the app must call `may_leave` first;
+a new `Leave` variant needs an arm in `leave_step`. A second quit while one is
+held goes through. A host's `Instance::load` and the boot-time loads don't ask.
 
 image-chor (Ctrl+P), model-chor (Ctrl+M), edit-chor (Ctrl+E) and sound-chor
 (Ctrl+N) are separate repos compiled in as overlays. Adding one is an entry in

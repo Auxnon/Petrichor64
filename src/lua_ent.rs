@@ -375,8 +375,8 @@ impl UserData for LuaEnt {
 
         methods.add_method_mut("kill", |_, _, this, ()| Ok(this.unwrap().kill()));
 
-        // This entity's own tile grid — mirrors the world's tile()/dtile()/
-        // istile()/gtile()/ftile() natives (command.rs) exactly, just scoped
+        // This entity's own tile grid — mirrors the world's tile() native
+        // (command.rs) exactly, just scoped
         // to `self.grid` instead of the world. True colon methods (not a
         // bridge to a channel-backed native): the grid lives on `self`, so
         // there's no main-thread state to reach across to, the same reason
@@ -384,83 +384,127 @@ impl UserData for LuaEnt {
         // guide/entity.md and guide/hit.md.
         methods.add_method_mut(
             "tile",
-            |_, _, this_res, (asset, x, y, z, rot): (Value, i32, i32, i32, Option<u8>)| {
+            |_,
+             mc,
+             this_res,
+             args: (Value, Value, Value, Value, Value, Value, Value)| {
+                let [asset, a, b, c, d, e, f] = crate::command::spread_point(args);
                 let this = safe_unwrap!(this_res);
-                let name = match asset {
-                    Value::String(s) => s.to_string(),
-                    _ => String::new(),
+                let int = |v: &Value| match v {
+                    Value::Integer(i) => Some(*i as i32),
+                    Value::Number(f) if f.is_finite() => Some(f.floor() as i32),
+                    _ => None,
                 };
+                let bad = |m: &str| LuaError::Custom(m.to_string());
+                // ent:tile(x, y, z): a number first reads the cell
+                if let Some(x) = int(&asset) {
+                    let (Some(y), Some(z)) = (int(&a), int(&b)) else {
+                        return Err(bad("tile: reading a cell takes x, y, z"));
+                    };
+                    return Ok(match this.grid.as_ref().and_then(|g| g.get_tile(x, y, z)) {
+                        Some((name, _)) => lstr(mc, name),
+                        None => Value::Nil,
+                    });
+                }
+                let clears = match &asset {
+                    Value::Nil | Value::Bool(false) => true,
+                    Value::String(s) => s.to_string().is_empty(),
+                    _ => false,
+                };
+                let (Some(x), Some(y), Some(z)) = (int(&a), int(&b), int(&c)) else {
+                    // ent:tile(): every tile of the grid goes
+                    if clears && matches!((&a, &b, &c), (Value::Nil, Value::Nil, Value::Nil)) {
+                        if let Some(grid) = this.grid.as_mut() {
+                            grid.clear();
+                        }
+                        return Ok(Value::Nil);
+                    }
+                    return Err(bad("tile: a place takes x, y, z"));
+                };
+                let rot = int(&d).map(|r| r as u8);
                 let grid = this
                     .grid
                     .get_or_insert_with(|| Box::new(crate::tile_grid::TileGrid::new()));
+                // ent:tile(nil, x, y, z, w, h, d): a box of cells emptied
+                if clears {
+                    if let (Some(w), Some(h), Some(dd)) = (int(&d), int(&e), int(&f)) {
+                        let hole = crate::command::clear_box(w, h, dd).map_err(LuaError::Custom)?;
+                        for (off, _, _) in hole.cells() {
+                            grid.set_tile(String::new(), 0, x + off.x, y + off.y, z + off.z);
+                        }
+                        return Ok(Value::Nil);
+                    }
+                }
+                let name = match asset {
+                    Value::Table(region) => {
+                        let batch = crate::command::tile_batch(
+                            &region.borrow(),
+                            glam::ivec3(x, y, z),
+                            rot.unwrap_or(0),
+                        )
+                        .map_err(|e| LuaError::Custom(e))?;
+                        for &(name, r, pos) in &batch.cells {
+                            grid.set_tile(batch.names[name as usize].clone(), r, pos.x, pos.y, pos.z);
+                        }
+                        return Ok(Value::Nil);
+                    }
+                    Value::UserData(ud) => {
+                        let chnk = ud
+                            .borrow()
+                            .downcast_ref::<crate::lua_chnk::LuaChnk, _, _>(|c| Ok(c.data.clone()))
+                            .map_err(|_| {
+                                LuaError::Custom(
+                                    "tile: that isn't a tile name, a region or a chnk".to_string(),
+                                )
+                            })?;
+                        for (off, cell, r) in chnk.cells() {
+                            let name = chnk.name(cell).unwrap_or_default().to_string();
+                            grid.set_tile(name, r, x + off.x, y + off.y, z + off.z);
+                        }
+                        return Ok(Value::Nil);
+                    }
+                    Value::String(s) => s.to_string(),
+                    _ => String::new(),
+                };
                 grid.set_tile(name, rot.unwrap_or(0), x, y, z);
                 Ok(Value::Nil)
             },
         );
 
+        // ent:ray(name, from, dir, grid?): the first tile of this entity's
+        // grid on a ray, as a grid cell. The ray is in world space and moved
+        // into the grid's (translation and rotation, no scale: see
+        // `ent_manager::push_grid_ent`); a trailing `true` says it is in
+        // grid space already.
         methods.add_method_mut(
-            "dtile",
-            |_, _, this_res, (x, y, z): (Option<i32>, Option<i32>, Option<i32>)| {
+            "ray",
+            |lua, mc, this_res, (name, a, b, c, d, e, f): (Value, Value, Value, Value, Value, Value, Value)| {
                 let this = safe_unwrap!(this_res);
-                if let Some(grid) = this.grid.as_mut() {
-                    // Unlike the world's `dtile` (command.rs) — which has a
-                    // pre-existing dead-code bug (its "no args" match arm is
-                    // unreachable, so it never actually clears everything —
-                    // out of scope to fix here, flagged separately) — this
-                    // implements the documented "no args clears everything"
-                    // behavior correctly.
-                    match (x, y, z) {
-                        (Some(xx), Some(yy), Some(zz)) => grid.drop_chunk(xx, yy, zz),
-                        _ => grid.clear(),
-                    }
+                let bad = |m: &str| LuaError::Custom(m.to_string());
+                let name = match name {
+                    Value::String(s) if !s.to_string().is_empty() => Some(s.to_string()),
+                    _ => None,
+                };
+                let args = [a, b, c, d, e, f];
+                let (mut from, used) = crate::command::point_arg(&args, true).ok_or_else(|| {
+                    bad("ent:ray needs a start: x, y, z, a vector or another entity")
+                })?;
+                let (mut dir, took) = crate::command::point_arg(&args[used..], false)
+                    .ok_or_else(|| bad("ent:ray needs a direction: dx, dy, dz or a vector"))?;
+                let local = matches!(args.get(used + took), Some(Value::Bool(true)));
+                if !local {
+                    let back = this.quat().as_dquat().inverse();
+                    from = back * (from - glam::dvec3(this.x, this.y, this.z));
+                    dir = back * dir;
                 }
-                Ok(Value::Nil)
-            },
-        );
-
-        methods.add_method_mut("istile", |_, _, this_res, (x, y, z): (i32, i32, i32)| {
-            let this = safe_unwrap!(this_res);
-            Ok(match &this.grid {
-                Some(g) => Value::Bool(g.is_tile(x, y, z)),
-                None => Value::Nil,
-            })
-        });
-
-        methods.add_method_mut("gtile", |_, mc, this_res, (x, y, z): (i32, i32, i32)| {
-            let this = safe_unwrap!(this_res);
-            Ok(match &this.grid {
-                Some(g) => lstr(
-                    mc,
-                    match g.get_tile(x, y, z) {
-                        Some((name, _)) => name,
-                        None => String::new(),
-                    },
-                ),
-                None => Value::Nil,
-            })
-        });
-
-        methods.add_method_mut(
-            "ftile",
-            |lua,
-             mc,
-             this_res,
-             (t, x, y, z, dx, dy, dz): (String, i32, i32, i32, i32, i32, i32)| {
-                let this = safe_unwrap!(this_res);
-                match &this.grid {
-                    Some(g) => {
-                        let tt = if t.is_empty() { None } else { Some(t.as_str()) };
-                        match g.first_tile(tt, x, y, z, dx, dy, dz, 100) {
-                            Some(v) => Ok(lua
-                                .table_from_array(mc, vec![v[0] as f64, v[1] as f64, v[2] as f64])),
-                            None => {
-                                let t = lua.raw_table();
-                                Ok(lua.wrap_table(mc, t))
-                            }
-                        }
-                    }
-                    None => Ok(Value::Nil),
-                }
+                let Some(grid) = &this.grid else {
+                    return Ok(Value::Nil);
+                };
+                let cells = crate::world::cells_on_ray(from, dir, 100);
+                Ok(match grid.first_among(name.as_deref(), &cells) {
+                    Some(v) => crate::command::cell_value(v),
+                    None => Value::Nil,
+                })
             },
         );
     }

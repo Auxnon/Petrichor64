@@ -18,6 +18,41 @@ use crate::{
 };
 
 pub const CHUNK_SIZE: i32 = 32;
+
+/// Many tiles for one `tile(table, x, y, z)` call. A cell names its tile by
+/// index into `names` (already lowercased; `""` is air), so a region of a
+/// thousand cells carries a handful of strings.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct TileBatch {
+    pub names: Vec<String>,
+    /// (index into `names`, rotation, world position)
+    pub cells: Vec<(u16, u8, IVec3)>,
+}
+
+impl TileBatch {
+    /// The index for `name`, adding it if it is new. `None` once there are
+    /// more names than a cell can index.
+    pub fn name(&mut self, name: &str) -> Option<u16> {
+        if name.chars().any(char::is_uppercase) {
+            return self.name(&name.to_lowercase());
+        }
+        // A region uses few names and repeats the last one most: look there
+        // first, then through the rest.
+        if let Some(last) = self.names.last() {
+            if last == name {
+                return Some(self.names.len() as u16 - 1);
+            }
+        }
+        if let Some(i) = self.names.iter().position(|n| n == name) {
+            return Some(i as u16);
+        }
+        if self.names.len() >= u16::MAX as usize {
+            return None;
+        }
+        self.names.push(name.to_string());
+        Some(self.names.len() as u16 - 1)
+    }
+}
 pub struct Layer {
     /** if all world tiles were cleared */
     pub dropped: bool,
@@ -122,6 +157,130 @@ impl Layer {
         }
     }
 
+    /// Set a whole batch at once: every name is looked up once, and a chunk
+    /// is only looked up again when the next cell leaves it. Returns how many
+    /// cells were written.
+    pub fn set_tiles(&mut self, instance: &WorldInstance, batch: &TileBatch) -> usize {
+        let kinds: Vec<u32> = batch
+            .names
+            .iter()
+            .map(|name| Self::kind_of(instance, name))
+            .collect();
+        self.write_cells(batch.cells.iter().filter_map(|&(name, rot, pos)| {
+            kinds.get(name as usize).map(|&kind| (kind, rot, pos))
+        }))
+    }
+
+    /// The cell type a tile name stands for: air for `""`, else its model's
+    /// index or its texture's.
+    fn kind_of(instance: &WorldInstance, name: &str) -> u32 {
+        if name.is_empty() {
+            return 0;
+        }
+        let name = name.to_string();
+        match instance.get_model_index(&name) {
+            Some(model_index) => model_index,
+            _ => instance.get_tex_index(&name),
+        }
+    }
+
+    /// Write (cell type, rotation, position)s. A chunk is only looked up
+    /// again when the next cell leaves it.
+    fn write_cells(&mut self, cells: impl Iterator<Item = (u32, u8, IVec3)>) -> usize {
+        let mut at = IVec3::MAX;
+        let mut chunk: Option<&mut Chunk> = None;
+        let mut count = 0;
+        for (kind, rot, pos) in cells {
+            let key = ivec3(
+                pos.x.div_euclid(CHUNK_SIZE),
+                pos.y.div_euclid(CHUNK_SIZE),
+                pos.z.div_euclid(CHUNK_SIZE),
+            );
+            if key != at || chunk.is_none() {
+                at = key;
+                let c = self.get_chunk_mut(pos.x, pos.y, pos.z);
+                c.dirty = true;
+                chunk = Some(c);
+            }
+            if let Some(c) = chunk.as_mut() {
+                c.cells[cell_index(pos)] = (kind, rot);
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Place a `chnk` with its low corner at `at`. Cells it skips are left.
+    pub fn place(&mut self, instance: &WorldInstance, chnk: &crate::chnk::Chnk, at: IVec3) -> usize {
+        let kinds: Vec<u32> = chnk
+            .names
+            .iter()
+            .map(|n| Self::kind_of(instance, n))
+            .collect();
+        self.write_cells(chnk.cells().map(|(off, cell, rot)| {
+            let kind = match cell {
+                crate::chnk::CLEAR => 0,
+                n => kinds
+                    .get((n - crate::chnk::FIRST) as usize)
+                    .copied()
+                    .unwrap_or(0),
+            };
+            (kind, rot, at.wrapping_add(off))
+        }))
+    }
+
+    /// Copy the box of `size` whose low corner is `at` into a `chnk`. Empty
+    /// cells are captured as cleared, so placing it puts back exactly this.
+    pub fn grab(
+        &self,
+        instance: &WorldInstance,
+        at: IVec3,
+        size: IVec3,
+    ) -> Result<crate::chnk::Chnk, String> {
+        use crate::chnk::{CLEAR, FIRST};
+        let mut names: Vec<String> = vec![];
+        let mut cell_of: FxHashMap<u32, u16> = FxHashMap::default();
+        let mut key = IVec3::MAX;
+        let mut chunk: Option<&Chunk> = None;
+        let size = size.max(IVec3::ZERO);
+        let cells = (0..size.z).flat_map(|z| {
+            (0..size.y).flat_map(move |y| (0..size.x).map(move |x| ivec3(x, y, z)))
+        });
+        let cells = cells.map(|off| {
+            let pos = at.wrapping_add(off);
+            let k = ivec3(
+                pos.x.div_euclid(CHUNK_SIZE),
+                pos.y.div_euclid(CHUNK_SIZE),
+                pos.z.div_euclid(CHUNK_SIZE),
+            );
+            if k != key {
+                key = k;
+                chunk = self.get_chunk(pos.x, pos.y, pos.z);
+            }
+            let (kind, rot) = chunk.map_or((0, 0), |c| c.cells[cell_index(pos)]);
+            if kind == 0 {
+                return (CLEAR, 0);
+            }
+            let cell = *cell_of.entry(kind).or_insert_with(|| {
+                let name = instance
+                    .get_model_by_index(kind)
+                    .or_else(|| instance.get_tex_by_index(kind));
+                match name {
+                    Some(name) if names.len() < (u16::MAX - FIRST) as usize => {
+                        names.push(name);
+                        FIRST + names.len() as u16 - 1
+                    }
+                    // a cell of nothing the cart can name
+                    _ => CLEAR,
+                }
+            });
+            (cell, rot)
+        });
+        // the size is checked before the cells are walked
+        let runs = crate::chnk::Chnk::from_cells(size, vec![], cells)?;
+        Ok(crate::chnk::Chnk { names, ..runs })
+    }
+
     /** Set multiple tiles from a large array */
     pub fn set_tile_from_buffer(&mut self, instance: &WorldInstance, buffer: &Vec<(String, Vec4)>) {
         for (s, t) in buffer {
@@ -141,6 +300,35 @@ impl Layer {
             }
             _ => false,
         }
+    }
+    /// The first of `cells`, in order, that holds `tile`; with no name (or an
+    /// empty one), the first that holds nothing.
+    pub fn first_among(
+        &self,
+        instance: &WorldInstance,
+        tile: Option<String>,
+        cells: &[IVec3],
+    ) -> Option<[i32; 3]> {
+        let target = match tile {
+            Some(t) if !t.is_empty() => match instance.get_model_index(&t) {
+                Some(model_index) => model_index,
+                _ => instance.get_tex_index(&t),
+            },
+            _ => 0,
+        };
+        cells.iter().find_map(|c| {
+            let found = match self.get_chunk(c.x, c.y, c.z) {
+                Some(chunk) => {
+                    let index = ((((c.x.rem_euclid(CHUNK_SIZE) * CHUNK_SIZE)
+                        + c.y.rem_euclid(CHUNK_SIZE))
+                        * CHUNK_SIZE)
+                        + c.z.rem_euclid(CHUNK_SIZE)) as usize;
+                    chunk.cells[index].0
+                }
+                None => 0,
+            };
+            (found == target).then(|| [c.x, c.y, c.z])
+        })
     }
     /** Search at i position in d direction until tile of type is located, fail if search limit amount reached */
     pub fn first_tile(
@@ -326,6 +514,12 @@ impl Layer {
             println!("---chunk {} [{}] -> p:{}", i, k, v.pos);
         });
     }
+}
+
+/// Where a tile sits in its chunk's `cells`.
+fn cell_index(pos: IVec3) -> usize {
+    ((pos.x.rem_euclid(CHUNK_SIZE) * CHUNK_SIZE + pos.y.rem_euclid(CHUNK_SIZE)) * CHUNK_SIZE
+        + pos.z.rem_euclid(CHUNK_SIZE)) as usize
 }
 
 /// The chunk-grid key for tile index `(ix,iy,iz)` — the same
@@ -530,6 +724,56 @@ impl LayerModel {
 
     pub fn destroy_it_all(&mut self) {
         self.chunks.clear();
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    #[test]
+    fn names_are_shared_and_lowercased() {
+        let mut b = TileBatch::default();
+        assert_eq!(b.name("grass"), Some(0));
+        assert_eq!(b.name("dirt"), Some(1));
+        assert_eq!(b.name("Grass"), Some(0));
+        assert_eq!(b.name(""), Some(2));
+        assert_eq!(b.names, ["grass", "dirt", ""]);
+    }
+
+    /// A batch lands where one `set_tile` per cell would have put it,
+    /// across chunk borders and below zero.
+    #[test]
+    fn a_batch_matches_single_sets() {
+        let instance = WorldInstance::new(0);
+        let mut b = TileBatch::default();
+        let mut one = Layer::new();
+        for (i, pos) in [
+            ivec3(0, 0, 0),
+            ivec3(31, 31, 31),
+            ivec3(32, 0, 0),
+            ivec3(-1, -1, -1),
+            ivec3(-33, 5, 64),
+            ivec3(0, 0, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let name = if i == 5 { "" } else { "plain" };
+            let n = b.name(name).unwrap();
+            b.cells.push((n, i as u8, pos));
+            one.set_tile(&instance, &name.to_string(), i as u8, pos.x, pos.y, pos.z);
+        }
+        let mut all = Layer::new();
+        assert_eq!(all.set_tiles(&instance, &b), 6);
+        assert_eq!(all.chunks.len(), one.chunks.len());
+        for (key, chunk) in &one.chunks {
+            let other = all.chunks.get(key).expect("the same chunks");
+            assert!(other.dirty);
+            assert!(chunk.cells == other.cells, "chunk {key} differs");
+        }
+        assert!(!all.is_tile(0, 0, 0), "the last cell cleared the first");
+        assert!(all.is_tile(-33, 5, 64));
     }
 }
 

@@ -225,6 +225,7 @@ fn two_instances_side_by_side() {
         .expect("packing the test cart");
     let bytes = std::fs::read(&packed).unwrap();
     let options = |cart, policy| Options {
+        saves: vec![],
         cart,
         size,
         scale: 1.0,
@@ -357,6 +358,7 @@ fn the_gear_opens_the_console_and_strip() {
     let (w, h) = (size.0 as f32, size.1 as f32);
     let dir = cart_dir("strip");
     let options = |policy| Options {
+        saves: vec![],
         cart: Cart::Path(dir.clone()),
         size,
         scale: 1.0,
@@ -445,6 +447,7 @@ fn the_gear_opens_the_console_and_strip() {
     let mut loaded = Instance::new(
         &gpu,
         Options {
+            saves: vec![],
             cart: Cart::Bytes(bytes),
             size,
             scale: 1.0,
@@ -515,6 +518,7 @@ fn clicking_the_console_asks_for_a_file() {
     // (`chor pack apps/logo logo.game.png`): a stale pack fails here.
     let packed = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/logo.game.png")).unwrap();
     let options = |policy: Policy| Options {
+        saves: vec![],
         cart: Cart::Bytes(packed.clone()),
         size,
         scale: 1.0,
@@ -625,6 +629,7 @@ fn calls_both_ways() {
         ..policy
     };
     let options = |cart, policy| Options {
+        saves: vec![],
         cart,
         size,
         scale: 1.0,
@@ -828,4 +833,768 @@ fn calls_both_ways() {
     let _ = std::fs::remove_dir_all(&call_dir);
     let _ = std::fs::remove_dir_all(&plain_dir);
     let _ = std::fs::remove_file(&packed);
+}
+
+/// Regions through the table form of `tile`, read back with `tile(x, y, z)`, and
+/// the same tiles one call each for the time it takes.
+const TILE_CART: &str = r#"
+function main()
+    local a = img(16, 16)
+    a:fill("f00")
+    tex("ta", a)
+    local b = img(16, 16)
+    b:fill("0f0")
+    tex("tb", b)
+    local c = img(16, 16)
+    c:fill("00f")
+    tex("tc", c)
+    host.send("ready")
+end
+function say(k, x, y, z)
+    local t = tile(x, y, z)
+    local ts = tostring(t)
+    local m = k .. "=" .. ts
+    host.send(m)
+end
+function go()
+    local n = tile({ { "ta", "TB" }, { false, { "tc", 2 } } }, 30, 31, -1)
+    local m = "count=" .. tostring(n)
+    host.send(m)
+    say("rows00", 30, 31, -1)
+    say("rows10", 31, 31, -1)
+    say("rows01", 30, 32, -1)
+    say("rows11", 31, 32, -1)
+    tile({ "ta", "ta", "tb" }, 0, 0, 0)
+    say("row", 2, 0, 0)
+    tile({ { { "ta" } }, { { "tb" } } }, 5, 5, 5)
+    say("layer", 5, 5, 6)
+    local r = {}
+    r[4] = "tc"
+    tile(r, 0, 9, 0)
+    say("sparse", 3, 9, 0)
+    say("hole", 2, 9, 0)
+    tile({ "" }, 0, 0, 0)
+    say("cleared", 0, 0, 0)
+    say("kept", 1, 0, 0)
+    local e = make("ta", 0, 0, 0)
+    e:tile({ { "ta" }, { "ta", { "tb", 1 } } }, -1, 0, 0)
+    local g = e:tile(0, 1, 0)
+    local gm = "grid=" .. g
+    host.send(gm)
+    -- a chnk: built from a table, placed over tiles, copied back out
+    local c = chnk({ { "ta", false }, { "", "tb" } })
+    local cw, ch, cd = tostring(c.w), tostring(c.h), tostring(c.d)
+    local sz = "size=" .. cw .. "x" .. ch .. "x" .. cd
+    host.send(sz)
+    tile("tc", 51, 50, 0)
+    tile("tc", 50, 51, 0)
+    local cn = tile(c, 50, 50, 0)
+    local cm = "placed=" .. tostring(cn)
+    host.send(cm)
+    say("c00", 50, 50, 0)
+    say("c10", 51, 50, 0)
+    say("c01", 50, 51, 0)
+    say("c11", 51, 51, 0)
+    local grabbed = chnk(50, 50, 0, 2, 2, 1)
+    tile(grabbed, 60, 60, 0)
+    say("g00", 60, 60, 0)
+    say("g10", 61, 60, 0)
+    say("g01", 60, 61, 0)
+    say("g11", 61, 61, 0)
+    local ok = grabbed:save("assets/made.chunk")
+    local okm = "saved=" .. tostring(ok)
+    host.send(okm)
+    local none = chnk("nothere")
+    local nm = "none=" .. tostring(none)
+    host.send(nm)
+    e:tile(c, 5, 5, 5)
+    local eg = e:tile(6, 6, 5)
+    local egm = "gridchnk=" .. eg
+    host.send(egm)
+    -- a box emptied, on the entity's grid and in the world
+    e:tile(nil, 5, 5, 5, 2, 2, 1)
+    local egone = tostring(e:tile(6, 6, 5))
+    local egonem = "gridbox=" .. egone
+    host.send(egonem)
+    tile({ "ta", "ta", "ta", "tb", "ta" }, 70, 70, 0)
+    -- the first tb east of 70,70,0, and nothing going west
+    local found = hit.ray("tb", 70, 70, 0, 1, 0, 0)
+    local fm = "ray=" .. tostring(flr(found.x)) .. "," .. tostring(flr(found.y)) .. "," .. tostring(flr(found.z))
+    host.send(fm)
+    local miss = hit.ray("tb", 70, 70, 0, -1, 0, 0)
+    local mm = "raymiss=" .. tostring(miss)
+    host.send(mm)
+    -- the start as an entity or a vector, the direction as a vector
+    e.x = 70.5
+    e.y = 70.5
+    e.z = 0.5
+    local fe = hit.ray("tb", e, 1, 0, 0)
+    local fem = "rayent=" .. tostring(flr(fe.x)) .. "," .. tostring(flr(fe.y))
+    host.send(fem)
+    local fv = hit.ray("tb", vec3(70, 70, 0), vec3(1, 0, 0))
+    local fvm = "rayvec=" .. tostring(flr(fv.x)) .. "," .. tostring(flr(fv.y))
+    host.send(fvm)
+    -- a slanted one walks cell by cell, past the ta at 72,70
+    local fs = hit.ray("tb", { 70.5, 72.5, 0.5 }, { 0.6, -0.4, 0 })
+    local fsm = "rayslant=" .. tostring(flr(fs.x)) .. "," .. tostring(flr(fs.y))
+    host.send(fsm)
+    -- the entity's own grid: a world ray is turned into the grid's space
+    e.x = 100
+    e.y = 100
+    e.z = 0
+    e.rz = 1.5707963
+    e:tile("tb", 3, 0, 0)
+    -- grid +x now points along world +y
+    local gw = e:ray("tb", { 99.5, 99.5, 0.5 }, { 0, 1, 0 })
+    local gwm = "gridray=" .. tostring(flr(gw.x)) .. "," .. tostring(flr(gw.y)) .. "," .. tostring(flr(gw.z))
+    host.send(gwm)
+    local gx = e:ray("tb", { 99.5, 99.5, 0.5 }, { 1, 0, 0 })
+    local gxm = "gridraymiss=" .. tostring(gx)
+    host.send(gxm)
+    local gl = e:ray("tb", vec3(0.5, 0.5, 0.5), vec3(1, 0, 0), true)
+    local glm = "gridraylocal=" .. tostring(flr(gl.x)) .. "," .. tostring(flr(gl.y)) .. "," .. tostring(flr(gl.z))
+    host.send(glm)
+    e.rz = 0
+    e.x = 70.5
+    e.y = 70.5
+    e.z = 0.5
+    -- a result goes straight back into tile, to read or to write
+    local back = tile(found)
+    local bkm = "rayback=" .. tostring(back)
+    host.send(bkm)
+    tile("ta", found + vec3(0, 1, 0))
+    say("rayput", 73, 71, 0)
+    tile(nil, found + vec3(0, 1, 0))
+    say("raycut", 73, 71, 0)
+    local fn = hit.ray("tb", e, vec3(0.6, 0.4, 0))
+    local fnm = "rayslantmiss=" .. tostring(fn)
+    host.send(fnm)
+    local bn = tile(nil, 71, 70, 0, 3, 1, 1)
+    local bm = "box=" .. tostring(bn)
+    host.send(bm)
+    say("box left", 70, 70, 0)
+    say("box in", 73, 70, 0)
+    say("box right", 74, 70, 0)
+    -- and all of them
+    tile()
+    say("wiped", 74, 70, 0)
+    local ew = tostring(e:tile(0, 1, 0))
+    local ewm = "grid kept=" .. ew
+    host.send(ewm)
+    e:tile()
+    local ew2 = tostring(e:tile(0, 1, 0))
+    local ewm2 = "grid wiped=" .. ew2
+    host.send(ewm2)
+    host.send("checked")
+end
+function bundled()
+    local c = chnk("made")
+    if c then
+        tile(c, 0, 0, 20)
+        say("made", 1, 1, 20)
+    else
+        host.send("made=missing")
+    end
+end
+function single()
+    for z = 0, 7 do
+        for y = 0, 63 do
+            for x = 0, 63 do
+                tile("ta", x + 100, y, z)
+            end
+        end
+    end
+    say("single", 163, 63, 7)
+end
+function build()
+    T = {}
+    for z = 1, 8 do
+        local layer = {}
+        for y = 1, 64 do
+            local row = {}
+            for x = 1, 64 do
+                row[x] = "tb"
+            end
+            layer[y] = row
+        end
+        T[z] = layer
+    end
+    host.send("built")
+end
+function batch()
+    tile(T, 100, 100, 0)
+    say("batch", 163, 163, 7)
+end
+"#;
+
+#[test]
+fn tile_regions() {
+    // A chunk's cells are a quarter megabyte held by value, and a debug
+    // build copies a few of them through the stack on the way to a mesh:
+    // more than a test thread's 2 MB.
+    std::thread::Builder::new()
+        .stack_size(32 << 20)
+        .spawn(tile_regions_body)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn tile_regions_body() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter: skipping the tile test");
+        return;
+    };
+    let dir = cart_dir_with("tiles", TILE_CART);
+    let start = Instant::now();
+    let mut inst = Instance::new(
+        &gpu,
+        Options {
+            saves: vec![],
+            cart: Cart::Path(dir.clone()),
+            size: (64, 48),
+            scale: 1.0,
+            policy: Policy {
+                audio: false,
+                ..Policy::open()
+            },
+        },
+    )
+    .unwrap();
+    let mut heard = Vec::new();
+    let mut called = Vec::new();
+    let mut wait = |inst: &mut Instance, heard: &mut Vec<String>, msg: &'static str| {
+        let from = Instant::now();
+        run_calls(inst, heard, &mut called, start, msg, |h, _| {
+            h.iter().any(|m| m == msg)
+        });
+        from.elapsed()
+    };
+    wait(&mut inst, &mut heard, "ready");
+    // a few frames, for the textures to reach the world thread
+    for _ in 0..10 {
+        inst.frame(start.elapsed());
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert!(inst.call("go", []));
+    wait(&mut inst, &mut heard, "checked");
+    for want in [
+        "count=3",
+        "rows00=ta",
+        "rows10=tb",
+        "rows01=nil",
+        "rows11=tc",
+        "row=tb",
+        "layer=tb",
+        "sparse=tc",
+        "hole=nil",
+        "cleared=nil",
+        "kept=ta",
+        "grid=tb",
+        "size=2x2x1",
+        "placed=3",
+        "c00=ta",
+        "c10=tc",
+        "c01=nil",
+        "c11=tb",
+        "g00=ta",
+        "g10=tc",
+        "g01=nil",
+        "g11=tb",
+        "saved=true",
+        "none=nil",
+        "gridchnk=tb",
+        "gridbox=nil",
+        "ray=73,70,0",
+        "raymiss=nil",
+        "rayent=73,70",
+        "rayvec=73,70",
+        "rayslant=73,70",
+        "gridray=3,0,0",
+        "gridraymiss=nil",
+        "gridraylocal=3,0,0",
+        "rayback=tb",
+        "rayput=ta",
+        "raycut=nil",
+        "rayslantmiss=nil",
+        "box=3",
+        "box left=ta",
+        "box in=nil",
+        "box right=ta",
+        "wiped=nil",
+        "grid kept=tb",
+        "grid wiped=nil",
+    ] {
+        assert!(heard.iter().any(|m| m == want), "no {want}: {heard:?}");
+    }
+
+    assert!(inst.call("single", []));
+    let single = wait(&mut inst, &mut heard, "single=ta");
+    assert!(inst.call("build", []));
+    let build = wait(&mut inst, &mut heard, "built");
+    assert!(inst.call("batch", []));
+    let batch = wait(&mut inst, &mut heard, "batch=tb");
+    eprintln!("32768 tiles: one call each {single:?}, building the table {build:?}, one region {batch:?}");
+
+    drop(inst);
+
+    // The chunk it saved into assets/ ships with the game: from the folder,
+    // and packed, in a sandbox with no file access.
+    let saved = std::fs::read(dir.join("assets/made.chunk")).expect("the saved chunk");
+    assert!(saved.starts_with(b"P64C") && saved.len() < 64, "{} bytes", saved.len());
+    let packed = dir.with_extension("game.png");
+    petrichor64::pack(&dir.to_string_lossy(), Some(&packed.to_string_lossy()))
+        .expect("packing the tile cart");
+    let bytes = std::fs::read(&packed).unwrap();
+    let quiet = |policy: Policy| Policy {
+        audio: false,
+        host_messages: true,
+        ..policy
+    };
+    for (what, cart, policy) in [
+        ("folder", Cart::Path(dir.clone()), quiet(Policy::open())),
+        ("packed", Cart::Bytes(bytes), quiet(Policy::sandbox())),
+    ] {
+        let mut inst = Instance::new(
+            &gpu,
+            Options {
+                saves: vec![],
+                cart,
+                size: (64, 48),
+                scale: 1.0,
+                policy,
+            },
+        )
+        .unwrap();
+        let mut heard = Vec::new();
+        wait(&mut inst, &mut heard, "ready");
+        for _ in 0..10 {
+            inst.frame(start.elapsed());
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        assert!(inst.call("bundled", []));
+        run_calls(&mut inst, &mut heard, &mut Vec::new(), start, what, |h, _| {
+            h.iter().any(|m| m.starts_with("made="))
+        });
+        assert!(heard.iter().any(|m| m == "made=tb"), "{what}: {heard:?}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(&packed);
+}
+
+/// Saved slots: stowed, pulled in the same run, and again by the next one.
+const SAVE_CART: &str = r#"
+function main()
+    local a = img(16, 16)
+    a:fill("f00")
+    tex("ta", a)
+    local m = "has=" .. type(stow) .. "," .. type(pull)
+    host.send(m)
+    host.send("ready")
+end
+function put()
+    local c = chnk({ { "ta", "", "ta" } })
+    stow("game", { n = 7, name = "bo", list = { 1, 2, 3 }, deep = { ok = true, f = 1.5 }, world = c })
+    stow(nil, "plain")
+    host.send("stowed")
+end
+function get(tag)
+    local g = pull("game")
+    if g then
+        local n, name, len = tostring(g.n), g.name, tostring(#g.list)
+        local ok, f, w = tostring(g.deep.ok), tostring(g.deep.f), tostring(g.world.w)
+        local m = tag .. " game=" .. n .. "," .. name .. "," .. len .. "," .. ok .. "," .. f .. "," .. w
+        host.send(m)
+        tile(g.world, 0, 0, 0)
+        local t = tile(2, 0, 0)
+        local tm = tag .. " tile=" .. tostring(t)
+        host.send(tm)
+    else
+        local m = tag .. " game=nil"
+        host.send(m)
+    end
+    local d = tostring(pull())
+    local dm = tag .. " default=" .. d
+    host.send(dm)
+    local x = tostring(pull("missing"))
+    local xm = tag .. " missing=" .. x
+    host.send(xm)
+end
+function wipe()
+    stow("game", nil)
+    host.send("wiped")
+end
+function bad()
+    stow("oops", { f = main })
+    host.send("bad saved")
+end
+"#;
+
+#[test]
+fn saves_outlive_a_run() {
+    // it places tiles: see `tile_regions`
+    std::thread::Builder::new()
+        .stack_size(32 << 20)
+        .spawn(saves_outlive_a_run_body)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn saves_outlive_a_run_body() {
+    use petrichor64::host::SaveTo;
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter: skipping the save test");
+        return;
+    };
+    let dir = cart_dir_with("saves", SAVE_CART);
+    let kept = dir.with_extension("kept");
+    let _ = std::fs::remove_dir_all(&kept);
+    let start = Instant::now();
+    let boot = |saves: SaveTo, slots: Vec<(String, Vec<u8>)>| {
+        Instance::new(
+            &gpu,
+            Options {
+                cart: Cart::Path(dir.clone()),
+                size: (64, 48),
+                scale: 1.0,
+                policy: Policy {
+                    audio: false,
+                    saves,
+                    ..Policy::open()
+                },
+                saves: slots,
+            },
+        )
+        .unwrap()
+    };
+    // call a global, run until `done` is heard, and take the requests made
+    let go = |inst: &mut Instance, heard: &mut Vec<String>, name: &str, arg: &str, done: &str| {
+        if !name.is_empty() {
+            assert!(inst.call(name, [arg.into()]));
+        }
+        let mut asked = vec![];
+        let until = Instant::now() + Duration::from_secs(20);
+        while !heard.iter().any(|m| m == done) {
+            if inst.frame(start.elapsed()) {
+                inst.render();
+            }
+            heard.extend(inst.messages());
+            asked.extend(inst.requests());
+            assert!(Instant::now() < until, "waiting for {done}: {heard:?}");
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        // the frame after, for anything the last call asked for
+        for _ in 0..5 {
+            inst.frame(start.elapsed());
+            asked.extend(inst.requests());
+            heard.extend(inst.messages());
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        asked
+    };
+    let want = |heard: &[String], msg: &str| {
+        assert!(heard.iter().any(|m| m == msg), "no {msg}: {heard:?}");
+    };
+
+    // In a folder.
+    let mut heard = vec![];
+    let mut inst = boot(SaveTo::Folder(kept.clone()), vec![]);
+    go(&mut inst, &mut heard, "", "", "ready");
+    want(&heard, "has=function,function");
+    go(&mut inst, &mut heard, "get", "fresh", "fresh missing=nil");
+    want(&heard, "fresh game=nil");
+    want(&heard, "fresh default=nil");
+    let asked = go(&mut inst, &mut heard, "put", "", "stowed");
+    assert!(
+        !asked.iter().any(|r| matches!(r, Request::Stow { .. })),
+        "a folder's saves aren't the host's to keep"
+    );
+    go(&mut inst, &mut heard, "get", "same", "same missing=nil");
+    want(&heard, "same game=7,bo,3,true,1.5,3");
+    want(&heard, "same tile=ta");
+    want(&heard, "same default=plain");
+    drop(inst);
+    let file = std::fs::read(kept.join("game.stow")).expect("the slot's file");
+    assert!(file.starts_with(b"P64S"));
+    assert!(kept.join("save.stow").exists());
+
+    let mut heard = vec![];
+    let mut inst = boot(SaveTo::Folder(kept.clone()), vec![]);
+    go(&mut inst, &mut heard, "", "", "ready");
+    go(&mut inst, &mut heard, "get", "next", "next missing=nil");
+    want(&heard, "next game=7,bo,3,true,1.5,3");
+    want(&heard, "next tile=ta");
+    want(&heard, "next default=plain");
+    // what can't be saved raises, and saves nothing
+    assert!(inst.call("bad", []));
+    go(&mut inst, &mut heard, "wipe", "", "wiped");
+    assert!(!heard.iter().any(|m| m == "bad saved"), "{heard:?}");
+    assert!(!kept.join("oops.stow").exists());
+    assert!(!kept.join("game.stow").exists(), "an emptied slot's file is gone");
+    assert!(kept.join("save.stow").exists());
+    drop(inst);
+
+    // Kept by the host: a request per stow, handed back to the next run.
+    let mut heard = vec![];
+    let mut inst = boot(SaveTo::Host, vec![]);
+    go(&mut inst, &mut heard, "", "", "ready");
+    let asked = go(&mut inst, &mut heard, "put", "", "stowed");
+    let mut slots = vec![];
+    for r in asked {
+        if let Request::Stow { slot, data } = r {
+            slots.push((slot, data.expect("a stowed value")));
+        }
+    }
+    slots.sort();
+    assert_eq!(
+        slots.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(),
+        ["game", "save"]
+    );
+    let asked = go(&mut inst, &mut heard, "wipe", "", "wiped");
+    assert!(asked.contains(&Request::Stow {
+        slot: "game".into(),
+        data: None
+    }));
+    drop(inst);
+    let mut heard = vec![];
+    let mut inst = boot(SaveTo::Host, slots);
+    go(&mut inst, &mut heard, "", "", "ready");
+    go(&mut inst, &mut heard, "get", "host", "host missing=nil");
+    want(&heard, "host game=7,bo,3,true,1.5,3");
+    want(&heard, "host default=plain");
+    drop(inst);
+
+    // Nowhere: the natives aren't there.
+    let mut heard = vec![];
+    let mut inst = boot(SaveTo::Nowhere, vec![]);
+    go(&mut inst, &mut heard, "", "", "ready");
+    want(&heard, "has=nil,nil");
+    drop(inst);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&kept);
+}
+
+/// `tex`, `img` and `mod` in the forms that took over from `gimg`, `nimg`
+/// and `gmod`.
+const NAMES_CART: &str = r#"
+function main()
+    local a = img("na", 16, 16, "0F0")
+    local b = img(16, 16)
+    b:fill("F00")
+    tex("nb", b)
+    mod("namescard", { q = { { 0, 0, 0 }, { 1, 0, 0 }, { 1, 0, 1 }, { 0, 0, 1 } }, t = "na" })
+    host.send("ready")
+end
+function say(k, v)
+    local m = k .. "=" .. tostring(v)
+    host.send(m)
+end
+function look(k, im)
+    local w, h = tostring(im.w), tostring(im.h)
+    local p = im:get(3, 3)
+    local v = w .. "x" .. h .. " " .. p
+    say(k, v)
+end
+function names(k, list)
+    local n = tostring(#list)
+    local first = tostring(list[1])
+    local v = n .. " " .. first
+    say(k, v)
+end
+function go()
+    -- img('name', w, h, color) made a texture; tex('name') reads it back
+    local a = tex("na")
+    look("get", a)
+    -- and the image it gives back knows its name
+    a:fill("00F")
+    tex(a)
+    local again = tex("na")
+    look("back", again)
+    -- a copy has no name to go back under
+    local c = again:copy()
+    local ok = pcall(tex, c)
+    say("copy", ok)
+    tex("nc", c)
+    local nc = tex("nc")
+    look("renamed", nc)
+    -- a blank image is no texture until tex names it
+    local blank = img(8, 4)
+    look("blank", blank)
+    local ok2 = pcall(tex, blank)
+    say("unnamed", ok2)
+    -- models by search, under both names
+    local found = mod("namesc")
+    names("mod", found)
+    local none = mod("no-such-model")
+    names("none", none)
+    -- only what was drawn goes back: a pixel inside, and a row on the edge
+    local d = tex("na")
+    d:pixel(3, 3, "F00")
+    tex(d)
+    local d1 = tex("na")
+    look("dab", d1)
+    local near = d1:get(4, 3)
+    say("beside", near)
+    d:line(0, 15, 15, 15, "FF0")
+    tex(d)
+    local d2 = tex("na")
+    local edge = d2:get(9, 15)
+    say("edge", edge)
+    local kept = d2:get(3, 3)
+    say("kept", kept)
+    local nb = tex("nb")
+    look("neighbour", nb)
+    host.send("checked")
+end
+"#;
+
+#[test]
+fn folded_names() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter: skipping the names test");
+        return;
+    };
+    let dir = cart_dir_with("names", NAMES_CART);
+    let start = Instant::now();
+    let mut inst = Instance::new(
+        &gpu,
+        Options {
+            saves: vec![],
+            cart: Cart::Path(dir.clone()),
+            size: (64, 48),
+            scale: 1.0,
+            policy: Policy {
+                audio: false,
+                ..Policy::open()
+            },
+        },
+    )
+    .unwrap();
+    let mut heard = Vec::new();
+    let mut called = Vec::new();
+    run_calls(&mut inst, &mut heard, &mut called, start, "ready", |h, _| {
+        has(h, "ready")
+    });
+    assert!(inst.call("go", []));
+    run_calls(&mut inst, &mut heard, &mut called, start, "checked", |h, _| {
+        has(h, "checked")
+    });
+    for want in [
+        "get=16x16 00ff00ff",
+        "back=16x16 0000ffff",
+        "copy=false",
+        "renamed=16x16 0000ffff",
+        "blank=8x4 00000000",
+        "unnamed=false",
+        "mod=1 namescard",
+        "none=0 nil",
+        "dab=16x16 ff0000ff",
+        "beside=0000ffff",
+        "edge=ffff00ff",
+        "kept=ff0000ff",
+        "neighbour=16x16 ff0000ff",
+    ] {
+        assert!(has(&heard, want), "missing {want}: {heard:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tool's key puts it to sleep and wakes it, and opening another tool puts
+/// the first to sleep: only one is drawn at a time.
+#[cfg(feature = "studio")]
+#[test]
+fn a_tools_key_puts_it_to_sleep_and_only_one_shows() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter: skipping the sleep test");
+        return;
+    };
+    let size = (320u32, 240u32);
+    let dir = cart_dir("sleep");
+    let mut inst = Instance::new(
+        &gpu,
+        Options {
+            saves: vec![],
+            cart: Cart::Path(dir.clone()),
+            size,
+            scale: 1.0,
+            policy: Policy {
+                audio: false,
+                ..Policy::open()
+            },
+        },
+    )
+    .unwrap();
+    let start = Instant::now();
+    let mut heard = vec![Vec::new()];
+    run(
+        std::slice::from_mut(&mut inst),
+        &mut heard,
+        start,
+        "the cart to start",
+        |h| h[0].iter().any(|m| m.starts_with("reach")),
+    );
+    let chord = |inst: &mut Instance, code: KeyCode| {
+        let mods = |ctrl| Input::Modifiers {
+            alt: false,
+            ctrl,
+            shift: false,
+            logo: false,
+        };
+        inst.input(mods(true));
+        inst.input(Input::Key {
+            code: KeyCode::ControlLeft,
+            pressed: true,
+        });
+        inst.input(Input::Key {
+            code,
+            pressed: true,
+        });
+        // long enough for the editor's pane to swing in
+        for _ in 0..2 {
+            settle(inst, start);
+        }
+        inst.input(Input::Key {
+            code,
+            pressed: false,
+        });
+        inst.input(Input::Key {
+            code: KeyCode::ControlLeft,
+            pressed: false,
+        });
+        inst.input(mods(false));
+        for _ in 0..3 {
+            settle(inst, start);
+        }
+    };
+    let mid = (size.0 / 2, size.1 / 2);
+    let red = |px: [u8; 4]| px[0] > 150 && px[1] < 80;
+    settle(&mut inst, start);
+    assert!(red(pixel_at(&gpu, &inst, mid)), "the app's sky to begin with");
+
+    chord(&mut inst, KeyCode::KeyE);
+    let px = pixel_at(&gpu, &inst, mid);
+    assert!(!red(px), "the editor's pane is up, got {px:?}");
+
+    chord(&mut inst, KeyCode::KeyE);
+    let px = pixel_at(&gpu, &inst, mid);
+    assert!(red(px), "asleep, the editor draws nothing, got {px:?}");
+
+    chord(&mut inst, KeyCode::KeyE);
+    let px = pixel_at(&gpu, &inst, mid);
+    assert!(!red(px), "and it comes back, got {px:?}");
+
+    // Another tool: the editor sleeps under it, so putting that one away
+    // shows the app, not the editor.
+    chord(&mut inst, KeyCode::KeyP);
+    chord(&mut inst, KeyCode::KeyP);
+    let px = pixel_at(&gpu, &inst, mid);
+    assert!(red(px), "both asleep: the app alone, got {px:?}");
+
+    chord(&mut inst, KeyCode::KeyE);
+    let px = pixel_at(&gpu, &inst, mid);
+    assert!(!red(px), "the editor again, got {px:?}");
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -36,7 +36,7 @@ end
 function main()
     make_cube()
     camcheck()
-    local g = gimg "example"
+    local g = tex "example"
     g:line(0, 0, 16, 16, "f00")
     simg("example", g)
     log('main runs once everything has loaded')

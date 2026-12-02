@@ -316,7 +316,7 @@ Overlays get a privileged `app.*` table (guide: `pick.md`, `pause.md`,
 
 - `app.pick()` ray-casts what's actually drawn (model triangles, billboard
   sprites, tiles) and reports the texture and texel under the pointer. Edit
-  that texture with `gimg`/`tex` and every mesh using it updates live.
+  that texture with `tex` (`tex(name)` gets its image, `tex(image)` puts it back) and every mesh using it updates live.
 - An overlay that never calls `cam` draws through the app's camera. One that
   wants to fly around the app calls `app.drive(true)` and the scene is drawn
   through its `cam`; the app's camera comes back when it lets go or closes.
@@ -329,7 +329,7 @@ Overlays get a privileged `app.*` table (guide: `pick.md`, `pause.md`,
 - `app.save(texture)` writes an edited texture back into the image file the
   app loaded it from (a tile only into its square of the sheet). Only the
   edited app's own png files qualify: a texture the app drew from code
-  (`nimg` + `tex`) has no file, and `app.source` says so before you ask. The
+  (`img` + `tex`) has no file, and `app.source` says so before you ask. The
   paint overlay's SAVE button (lower right, once something's painted) does
   this behind a confirm dialog. A packed game (`app.info().packed`) has no
   files: every save refuses, and the overlay shows READ ONLY.

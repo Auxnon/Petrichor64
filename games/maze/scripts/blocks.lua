@@ -26,7 +26,7 @@ function make_blocks()
         })
 
     for i = 0, 9 do
-        local n = nimg(32, 32)
+        local n = img(32, 32)
         n:text("" .. i, 12, 10)
         tex("t" .. i, n)
         mod("" .. i, { t = { "t" .. i }, q = { { -.5, -.5, 0 }, { .5, -.5, 0 }, { .5, .5, 0 }, { -.5, .5, 0 } } })
