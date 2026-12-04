@@ -636,6 +636,20 @@ impl<'core> Core {
         Some((target, dir.to_string()))
     }
 
+    /// The edited app's folder for `app.read`, `app.write` and `app.list`,
+    /// resolved the way the loader found it: a release build keeps apps
+    /// under the home folder, not the working directory, so the bare name
+    /// `new` and `load` were given points nowhere.
+    pub fn overlay_dir(&self, id: u8) -> Option<String> {
+        let (_, dir) = self.overlay_edit_target(id)?;
+        let root = crate::asset::resolve_app_path(&dir);
+        Some(if root.is_dir() {
+            root.display().to_string()
+        } else {
+            dir
+        })
+    }
+
     /// The edited app's folder (resolved), when its files can be written: the
     /// sender is an overlay and the app was loaded from a folder. A packed game
     /// has no files to write into.

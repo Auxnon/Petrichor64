@@ -61,6 +61,8 @@ pub enum TileCommand {
 pub enum TileResponse {
     Success(bool),
     Mapped(u32),
+    /// As `Mapped`, for a name tiles were already set by.
+    Known(u32),
     Found(Option<(String, u8)>),
     Chunks(Vec<Chunk>, bool),
     Location(Option<[i32; 3]>),
@@ -121,6 +123,16 @@ impl WorldInstance {
             None
         } else {
             Some(self.index_texture(name.to_string()))
+        }
+    }
+
+    /// A tile is being set by a name that may be a texture main hasn't
+    /// mapped yet (`tex` doesn't wait, so a `tile` right after it gets here
+    /// first). Give the name its index now: the cell keeps it, and main's
+    /// `MapTex` finds it and supplies the uv.
+    pub fn expect_tex(&mut self, name: &str) {
+        if !name.is_empty() && !self.INT_MODEL_DICTIONARY.contains_key(name) {
+            self.ensure_tex(name);
         }
     }
 
@@ -226,6 +238,9 @@ pub struct World {
     /// Tiles an overlay has hidden (`app.hide`), emptied in their bundle's
     /// world until shown again: (bundle, cell, asset, rotation).
     pub hidden: Vec<(u8, [i32; 3], String, u8)>,
+    /// Bundles whose tiles need meshing again: a texture they were set by
+    /// got its uv afterwards. See `refresh_stale`.
+    stale: rustc_hash::FxHashSet<u8>,
     loggy: Sender<(LogType, String)>,
 }
 
@@ -255,6 +270,7 @@ impl World {
             local_mappers: FxHashMap::default(),
             tile_mirror: FxHashMap::default(),
             hidden: vec![],
+            stale: Default::default(),
             loggy,
         }
     }
@@ -333,6 +349,35 @@ impl World {
         );
     }
 
+    /// Mesh again every chunk of the bundles a late texture touched
+    /// (`index_texture`). Once a frame, after the commands are drained.
+    pub fn refresh_stale(
+        &mut self,
+        #[cfg(feature = "headed")] device: &Device,
+        model_manager: &ModelManager,
+    ) {
+        if self.stale.is_empty() {
+            return;
+        }
+        for bundle_id in std::mem::take(&mut self.stale) {
+            let (keys, below) = match self.tile_mirror.get(&bundle_id) {
+                Some(mirror) => (
+                    mirror.keys().cloned().collect(),
+                    mirror.values().flat_map(chunks_below).collect(),
+                ),
+                None => continue,
+            };
+            self.remesh(
+                #[cfg(feature = "headed")]
+                device,
+                bundle_id,
+                keys,
+                below,
+                model_manager,
+            );
+        }
+    }
+
     pub fn init(
         bundle_id: u8,
         pitcher: Sender<(u8, MainCommmand)>,
@@ -360,6 +405,7 @@ impl World {
                     // }
                     // Not answered, like `Fill`: nothing waits on it.
                     (TileCommand::Set(tiles), _) => {
+                        instance.expect_tex(&tiles[0].0.to_lowercase());
                         layer.set_tile(
                             &instance,
                             &tiles[0].0.to_lowercase(),
@@ -370,9 +416,15 @@ impl World {
                         );
                     }
                     (TileCommand::Fill(batch), _) => {
+                        for name in &batch.names {
+                            instance.expect_tex(name);
+                        }
                         layer.set_tiles(&instance, &batch);
                     }
                     (TileCommand::Place(chnk, at), _) => {
+                        for name in &chnk.names {
+                            instance.expect_tex(name);
+                        }
                         layer.place(&instance, &chnk, at);
                     }
                     (TileCommand::Grab(at, size), response) => res_handle(
@@ -408,14 +460,26 @@ impl World {
                         res_handle(response.send(TileResponse::Success(true)), &loggy);
                     }
                     (TileCommand::MapTex(name, direct), response) => {
+                        let mut known = false;
                         let i = if direct <= 0 {
-                            instance.index_texture(name)
+                            // a tile may have asked for it first (`expect_tex`)
+                            match instance.INT_TEX_DICTIONARY.get(&name) {
+                                Some(i) => {
+                                    known = true;
+                                    *i
+                                }
+                                None => instance.index_texture(name),
+                            }
                         } else {
                             instance.index_texture_direct(name, direct);
                             direct
                         };
-
-                        res_handle(response.send(TileResponse::Mapped(i)), &loggy);
+                        let answer = if known {
+                            TileResponse::Known(i)
+                        } else {
+                            TileResponse::Mapped(i)
+                        };
+                        res_handle(response.send(answer), &loggy);
                     }
                     (TileCommand::MapModel(name), response) => {
                         let i = instance.index_model(name);
@@ -893,8 +957,17 @@ impl World {
                 let (tx, rx) = sync_channel::<TileResponse>(0);
                 match sender.send((TileCommand::MapTex(name.to_lowercase(), 0), tx)) {
                     Ok(_) => match rx.recv() {
-                        Ok(TileResponse::Mapped(i)) => {
-                            // println!("mapped tex {} to {}", name, i);
+                        Ok(r @ (TileResponse::Mapped(_) | TileResponse::Known(_))) => {
+                            let i = match r {
+                                TileResponse::Known(i) => {
+                                    // tiles are already out under this index,
+                                    // meshed (or about to be) without its uv
+                                    self.stale.insert(bundle_id);
+                                    i
+                                }
+                                TileResponse::Mapped(i) => i,
+                                _ => 0,
+                            };
                             match self.local_mappers.get_mut(&bundle_id) {
                                 Some(m) => {
                                     m.tex_map.insert(i, uv);

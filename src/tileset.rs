@@ -612,7 +612,7 @@ pub fn mesh(
                     let uv = tex_map
                         .get(&cell)
                         .copied()
-                        .unwrap_or(Vec4::new(1., 1., 0., 0.));
+                        .unwrap_or_else(crate::texture::default_tex_uv);
                     kept[k] = verts.len() as u32;
                     verts.push(Vertex::new(
                         [

@@ -4405,8 +4405,8 @@ impl Core {
                 // door to another app's files, so the main thread checks the caller
                 // itself rather than trusting that the door was never installed.
                 MainCommmand::AppRead(path, tx) => {
-                    let out = match self.overlay_edit_target(id) {
-                        Some((_, dir)) => {
+                    let out = match self.overlay_dir(id) {
+                        Some(dir) => {
                             match crate::file_util::get_file_string_scrubbed(&dir, &path) {
                                 Ok(s) => Some(s),
                                 Err(e) => {
@@ -4423,8 +4423,8 @@ impl Core {
                     self.log_check(tx.send(out));
                 }
                 MainCommmand::AppWrite(file, contents, tx) => {
-                    let res = match self.overlay_edit_target(id) {
-                        Some((_, dir)) => match crate::file_util::write_file_string_scrubbed(
+                    let res = match self.overlay_dir(id) {
+                        Some(dir) => match crate::file_util::write_file_string_scrubbed(
                             &dir, &file, &contents,
                         ) {
                             Ok(()) => true,
@@ -4441,8 +4441,8 @@ impl Core {
                     self.log_check(tx.send(res));
                 }
                 MainCommmand::AppList(tx) => {
-                    let out = match self.overlay_edit_target(id) {
-                        Some((_, dir)) => match crate::file_util::list_files_scrubbed(&dir) {
+                    let out = match self.overlay_dir(id) {
+                        Some(dir) => match crate::file_util::list_files_scrubbed(&dir) {
                             Ok(v) => v,
                             Err(e) => {
                                 self.log(LogType::IoError, &format!("!!{}", e));
@@ -4730,6 +4730,14 @@ impl Core {
                 MainCommmand::Null() => todo!(),
             }
         });
+
+        // tiles set before their texture reached the world (`tile` right
+        // after `tex`) are meshed again now that it has
+        self.world.refresh_stale(
+            #[cfg(feature = "headed")]
+            &self.gfx.device,
+            &self.model_manager,
+        );
 
         #[cfg(feature = "headed")]
         let instance_buffers = if loop_complete {

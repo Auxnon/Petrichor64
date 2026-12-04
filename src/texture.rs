@@ -41,6 +41,18 @@ const DEFAULT_TEX_SIZE: u32 = 16;
 /// discards fragments under 0.1 alpha, and an invisible fallback would be no better
 /// than the missing model it replaces. Generated rather than shipped as a file: it has
 /// to exist before any app loads, and it must not be something an app can delete.
+/// Where the fallback sits in the atlas: the first slot, inside its gutter
+/// (a test holds `reset` to this). What a tile wears when its name is no
+/// texture, without the mesher needing the texture manager.
+pub fn default_tex_uv() -> Vec4 {
+    Vec4::new(
+        GUTTER as f32 / MAX_WIDTH as f32,
+        GUTTER as f32 / MAX_HEIGHT as f32,
+        DEFAULT_TEX_SIZE as f32 / MAX_WIDTH as f32,
+        DEFAULT_TEX_SIZE as f32 / MAX_HEIGHT as f32,
+    )
+}
+
 fn default_tex_image() -> RgbaImage {
     let mut img = RgbaImage::new(DEFAULT_TEX_SIZE, DEFAULT_TEX_SIZE);
     let half = DEFAULT_TEX_SIZE / 2;
@@ -1391,6 +1403,7 @@ mod tests {
             ),
             "must be the first slot"
         );
+        assert_eq!(pos, default_tex_uv(), "tiles find it by this");
         assert_eq!(pos.z, DEFAULT_TEX_SIZE as f32 / MAX_WIDTH as f32);
         assert_eq!(pos.w, DEFAULT_TEX_SIZE as f32 / MAX_HEIGHT as f32);
 

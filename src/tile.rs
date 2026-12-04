@@ -1133,7 +1133,7 @@ fn _add_tile_model(
         None => {
             let uv = match tex_map.get(&model_index) {
                 Some(uv) => uv.clone(),
-                _ => glam::vec4(1., 1., 0., 0.),
+                _ => crate::texture::default_tex_uv(),
             };
             let cube = model_manager.cube_model();
             let data = cube.data.as_ref().unwrap().clone();
@@ -1214,7 +1214,7 @@ fn _add_named_tile_model(
         None => {
             let uv = tex_manager
                 .get_tex_or_not(&name)
-                .unwrap_or(glam::vec4(1., 1., 0., 0.));
+                .unwrap_or(crate::texture::default_tex_uv());
             let cube = model_manager.cube_model();
             let data = cube.data.as_ref().unwrap().clone();
             let verts = data
