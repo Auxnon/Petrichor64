@@ -4474,28 +4474,64 @@ impl Core {
                 // The scene half of `app.*`. Same gate as the file arms: only an
                 // engine-marked overlay with a real app under it gets an answer.
                 MainCommmand::AppPng(texture, file, tx) => {
-                    let res = match self.overlay_files(id) {
-                        Ok((_, dir)) if self.tex_manager.get_tex_or_not(&texture).is_some() => {
-                            let img = self.tex_manager.get_img(&texture).2;
-                            let mut png: Vec<u8> = vec![];
-                            image::DynamicImage::ImageRgba8(img)
-                                .write_to(
-                                    &mut std::io::Cursor::new(&mut png),
-                                    image::ImageFormat::Png,
-                                )
-                                .map_err(|e| e.to_string())
-                                .and_then(|_| {
-                                    crate::file_util::write_file_bytes_scrubbed(&dir, &file, &png)
-                                        .map_err(|e| e.to_string())
-                                })
-                        }
-                        Ok(_) => Err(format!("no texture {}", texture)),
-                        Err(e) => Err(e),
-                    };
+                    let res = self
+                        .overlay_files(id)
+                        .and_then(|(_, dir)| self.texture_png(&texture, &dir, &file));
                     if let Err(e) = &res {
                         self.log(LogType::IoError, &format!("!!app.png: {}", e));
                     }
                     self.log_check(tx.send(res.is_ok()));
+                }
+                MainCommmand::IoPng(texture, file, tx) => {
+                    let res = self
+                        .cart_files_dir()
+                        .ok_or_else(|| "no relative path access".to_string())
+                        .and_then(|dir| self.texture_png(&texture, &dir, &file));
+                    if let Err(e) = &res {
+                        self.log(LogType::IoError, &format!("!!io.png: {}", e));
+                    }
+                    self.log_check(tx.send(res.is_ok()));
+                }
+                MainCommmand::AppBytes(file, bytes, tx) => {
+                    let res = self.overlay_files(id).and_then(|(_, dir)| {
+                        crate::file_util::write_file_bytes_scrubbed(&dir, &file, &bytes)
+                            .map_err(|e| e.to_string())
+                    });
+                    if let Err(e) = &res {
+                        self.log(LogType::IoError, &format!("!!app.chnk: {}", e));
+                    }
+                    self.log_check(tx.send(res.is_ok()));
+                }
+                MainCommmand::AppWorld(tx) => {
+                    // not `overlay_edit_target`: a packed app has no folder,
+                    // but its tiles can still be read and edited live
+                    let out = match self.bundle_manager.is_overlay(id) {
+                        true => self
+                            .bundle_manager
+                            .edit_target()
+                            .and_then(|target| self.world.senders.get(&target).cloned()),
+                        false => None,
+                    };
+                    self.log_check(tx.send(out));
+                }
+                MainCommmand::Snap(file, into_app, tx) => {
+                    let dir = if into_app {
+                        self.overlay_files(id).ok().map(|(_, d)| d)
+                    } else {
+                        self.cart_files_dir()
+                    };
+                    let ok = match dir {
+                        // a path that would climb out fails here, before the frame
+                        Some(dir) if crate::file_util::scrub_path(&dir, &file).is_ok() => {
+                            self.snap_next = Some((dir, file));
+                            true
+                        }
+                        _ => {
+                            self.log(LogType::IoError, "!!snap: nowhere to write it");
+                            false
+                        }
+                    };
+                    self.log_check(tx.send(ok));
                 }
                 MainCommmand::AppHide(req, on, tx) => {
                     let res = self.app_hide(id, &req, on);

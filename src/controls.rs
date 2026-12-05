@@ -165,6 +165,9 @@ pub fn controls_evaluate(
             } else if key_pressed(KeyCode::KeyN) {
                 // The sound tool, the same way.
                 crate::command::toggle_sound_overlay(core);
+            } else if key_pressed(KeyCode::KeyT) {
+                // The tile editor, the same way.
+                crate::command::toggle_tile_overlay(core);
             } else if key_pressed(KeyCode::KeyR) {
                 crate::command::reload(core, core.bundle_manager.console_bundle_target);
             } else if key_pressed(KeyCode::Enter) {

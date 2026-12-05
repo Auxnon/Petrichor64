@@ -150,6 +150,13 @@ pub fn render_loop(core: &mut Core, iteration: u64) -> DrawState {
     // LCD (modernize) draws the gui at full resolution over the post pass;
     // the CRT keeps it in the scene so it curves and scanlines with it
     let gui_on_top = core.global.screen_effects.modernize > 0.;
+    // `snap(path)`: this frame is saved, and drawn without the gui layers so
+    // the picture is the scene alone. Not on the web, which can't read back.
+    #[cfg(not(target_arch = "wasm32"))]
+    let shot = core.snap_next.take();
+    #[cfg(target_arch = "wasm32")]
+    let shot: Option<(String, String)> = None;
+    let draw_gui = shot.is_none();
     // frame!("Render");
     // let output = core.surface.get_current_texture()?;
 
@@ -491,7 +498,7 @@ pub fn render_loop(core: &mut Core, iteration: u64) -> DrawState {
 
         //gui space — after the front pass instead, when there is one, so the
         // gui layers stay on top of everything
-        if !gui_on_top && !has_front {
+        if !gui_on_top && !has_front && draw_gui {
             render_pass.set_pipeline(&core.gui.gui_pipeline);
             render_pass.set_bind_group(0, &core.gui.gui_group, &[]);
             render_pass.set_bind_group(1, &core.gui.gui_aux_group, &[]);
@@ -538,7 +545,7 @@ pub fn render_loop(core: &mut Core, iteration: u64) -> DrawState {
                     draw_entity_batches(&mut front_pass, gfx, batches);
                 }
             }
-            if !gui_on_top {
+            if !gui_on_top && draw_gui {
                 front_pass.set_pipeline(&core.gui.gui_pipeline);
                 front_pass.set_bind_group(0, &core.gui.gui_group, &[]);
                 front_pass.set_bind_group(1, &core.gui.gui_aux_group, &[]);
@@ -617,7 +624,7 @@ pub fn render_loop(core: &mut Core, iteration: u64) -> DrawState {
             post_pass.set_bind_group(0, &gfx.post.post_bind_group, &[]);
             post_pass.draw(0..4, 0..1);
         }
-        if gui_on_top {
+        if gui_on_top && draw_gui {
             post_pass.set_pipeline(&gfx.gui_overlay_pipeline);
             post_pass.set_bind_group(0, &core.gui.gui_group, &[]);
             post_pass.set_bind_group(1, &core.gui.gui_aux_group, &[]);
@@ -642,11 +649,28 @@ pub fn render_loop(core: &mut Core, iteration: u64) -> DrawState {
         crate::snap::record(&gfx.device, &mut encoder, src, path)
     });
 
+    // `snap(path)`: the scene texture, before the CRT shader, with no gui
+    #[cfg(not(target_arch = "wasm32"))]
+    let shot = shot.map(|(dir, path)| {
+        (
+            dir,
+            crate::snap::record(&gfx.device, &mut encoder, &gfx.post.post_texture, path),
+        )
+    });
+
     gfx.queue.submit(std::iter::once(encoder.finish()));
     gfx.submitted.set(true);
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(p) = snap {
         crate::snap::save(&gfx.device, p);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((dir, p)) = shot {
+        let path = p.path.clone();
+        match crate::snap::save_into(&gfx.device, p, &dir) {
+            Ok(()) => core.loggy.log(crate::log::LogType::Lua, &format!("saved {path}")),
+            Err(e) => core.loggy.log(crate::log::LogType::IoError, &format!("!!snap: {path}: {e}")),
+        }
     }
     if let Some(output) = output {
         gfx.queue.present(output);

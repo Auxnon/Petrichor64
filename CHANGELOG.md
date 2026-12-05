@@ -1,5 +1,10 @@
 ## UNRELEASED
 
+- **Ctrl+T: a tile editor over the running app.** [tile-chor](https://github.com/Auxnon/tile-chor) is built in like the other tools (and has a strip icon): it draws into the app's own tiles, live, one layer at a time across the axis the camera faces, and saves them into the app's `assets/` as a `.chunk`, a png of the tiles, or a png of the scene. It also runs on its own as a tile canvas with preset tiles and maps
+- **`app.chnk`: an overlay reads and writes the app's tiles.** `app.chnk()` copies every tile the app has placed (the tight box, as a `chnk`), `app.chnk(x, y, z, w, h, d)` one box, `app.chnk(c, x, y, z)` puts a chunk into the app's world, and `app.chnk(c, path)` saves one as a `.chunk` in the app's folder. See `guide/chnk.md`
+- A chunk copied out of a world knows where it came from (`c.x`, `c.y`, `c.z`), and `c:list()` gives its filled cells as `{x, y, z, name, rot}`
+- **`snap(path)`: a png of the scene**, saved from the next frame with the gui layers left out (`app.snap` for an overlay, into the app's folder). See `guide/snap.md`
+- `io.png(texture, path)`: `app.png` for an app's own folder
 - `io.open()`: ask for a file with the system's own file dialog (the desktop's, or Android's document picker). What's chosen arrives at the app's `drop(path)`, as if it had been dragged in
 - The console app a build starts on when it has no game asks for one when its console is clicked or tapped, as well as taking a dropped file. Builds without `studio` start on it too now (they showed "no signal")
 - **A standalone player for Android** (`just android-player`): no game and no studio. Drag a `.game.png` or `.bin` onto it from another app, or tap the console to pick one. Android drags reach the studio build the same way. This needs a little Java (`android/Bridge.java`), compiled by build.rs and loaded from memory since the APK carries none. Type-checked and built in CI only: not run on a device yet

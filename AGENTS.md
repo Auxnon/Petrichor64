@@ -293,12 +293,18 @@ before building another (mesh corners snap to 1/16 unit, entities don't blend,
 an app reload drops the overlay's models too). **Ctrl+N** opens
 [sound-chor](https://github.com/Auxnon/sound-chor) the same way
 (`SOUND_CHOR_DIR`, `--overlay builtin:sound`); it was written as a standalone
-app and hasn't been adapted to sit over another one yet.
+app and hasn't been adapted to sit over another one yet. **Ctrl+T** opens
+[tile-chor](https://github.com/Auxnon/tile-chor) (`TILE_CHOR_DIR`,
+`--overlay builtin:tile`), the tile editor: it reads the app's tiles with
+`app.chnk()`, paints into the app's world live with `app.chnk(c, x, y, z)`,
+and saves a `.chunk`, a tiles png or a `snap` render into the app's `assets/`.
+It is the worked example for an overlay that edits tiles.
 
 Overlays get a privileged `app.*` table (guide: `pick.md`, `pause.md`,
 `view.md`, `drive.md`, `colors.md`, `project.md`, `close.md`, `source.md`, `save.md`,
 `info.md`, `texinfo.md`, `newtex.md`, `mesh.md`, `hide.md`, `png.md`,
-`swap.md`, `lex.md`, `lint.md`, `names.md`, `ents.md`, `put.md`):
+`swap.md`, `lex.md`, `lint.md`, `names.md`, `ents.md`, `put.md`, `chnk.md`,
+`snap.md`):
 
 - `app.swap(path, source)` writes a script and reloads as little as the edit
   allows: changed function bodies are replaced in place by silt's hot swap,
@@ -347,6 +353,11 @@ Overlays get a privileged `app.*` table (guide: `pick.md`, `pause.md`,
   `app.hide(hit)` hides the original meanwhile (a tile is emptied and put back;
   everything returns when the overlay closes). `app.png(texture, path)` writes
   a texture out as a png.
+- `app.chnk()` copies the app's tiles as a `chnk` (its `x, y, z` are the low
+  corner, `c:list()` names every cell), `app.chnk(c, x, y, z)` puts tiles
+  into the app's world live, and `app.chnk(c, path)` saves a `.chunk` into the
+  app's folder. `app.snap(path)` saves the next frame, without the gui, as a
+  png there.
 
 ## Suggested game layout
 

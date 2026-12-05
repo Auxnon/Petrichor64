@@ -129,7 +129,7 @@ pub fn get_file_string_from_path(path: PathBuf) -> Result<String, P64Error> {
 /// inside the game folder is followed. Closing that means canonicalising, which is
 /// awkward for writes to files that don't exist yet, so it's left as a known limit
 /// rather than half-done.
-fn scrub_path(dir: &str, path: &str) -> Result<PathBuf, P64Error> {
+pub fn scrub_path(dir: &str, path: &str) -> Result<PathBuf, P64Error> {
     let p = PathBuf::new().join(path);
     let ok = p
         .components()

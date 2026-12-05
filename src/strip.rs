@@ -20,6 +20,7 @@ pub enum Item {
     Model,
     Edit,
     Sound,
+    Tile,
     Share,
     /// Share's two choices, and the way back to the tools.
     Png,
@@ -28,11 +29,12 @@ pub enum Item {
 }
 
 /// The tools, in the order they sit on the strip.
-pub const TOOLS: [Item; 5] = [
+pub const TOOLS: [Item; 6] = [
     Item::Paint,
     Item::Model,
     Item::Edit,
     Item::Sound,
+    Item::Tile,
     Item::Share,
 ];
 const SHARE: [Item; 3] = [Item::Png, Item::Zip, Item::Back];
@@ -201,6 +203,11 @@ fn icon(item: Item) -> [&'static str; 8] {
             "..XXXXXX", "..X....X", "..X....X", "..X....X", ".XX...XX", "XXX..XXX", ".X....X.",
             "........",
         ],
+        // a grid of tiles, one filled
+        Item::Tile => [
+            "XXXXXXXX", "X..XXX.X", "X..XXX.X", "XXXXXXXX", "X..X...X", "X..X...X", "XXXXXXXX",
+            "........",
+        ],
         // an arrow leaving a tray
         Item::Share => [
             "...XX...", "..XXXX..", ".X.XX.X.", "...XX...", "X..XX..X", "X......X", "X......X",
@@ -335,12 +342,15 @@ impl crate::root::Core {
                 .find_by_directory(dir)
                 .is_some_and(|id| !self.bundle_manager.is_asleep(id))
         };
-        use crate::command::{EDIT_OVERLAY, MODEL_OVERLAY, PAINT_OVERLAY, SOUND_OVERLAY};
+        use crate::command::{
+            EDIT_OVERLAY, MODEL_OVERLAY, PAINT_OVERLAY, SOUND_OVERLAY, TILE_OVERLAY,
+        };
         let active = [
             (PAINT_OVERLAY, Item::Paint),
             (MODEL_OVERLAY, Item::Model),
             (EDIT_OVERLAY, Item::Edit),
             (SOUND_OVERLAY, Item::Sound),
+            (TILE_OVERLAY, Item::Tile),
         ]
         .into_iter()
         .find(|(dir, _)| overlay(dir))
@@ -400,7 +410,7 @@ impl crate::root::Core {
                     self.requests.push(Request::Keyboard(true));
                 }
             }
-            Item::Paint | Item::Model | Item::Edit | Item::Sound => {
+            Item::Paint | Item::Model | Item::Edit | Item::Sound | Item::Tile => {
                 if self.bundle_manager.edit_target().is_none() {
                     self.loggy.log(
                         crate::log::LogType::Config,
@@ -414,6 +424,7 @@ impl crate::root::Core {
                     Item::Paint => crate::command::toggle_paint_overlay(self),
                     Item::Model => crate::command::toggle_model_overlay(self),
                     Item::Edit => crate::command::toggle_edit_overlay(self),
+                    Item::Tile => crate::command::toggle_tile_overlay(self),
                     _ => crate::command::toggle_sound_overlay(self),
                 }
             }

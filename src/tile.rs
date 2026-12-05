@@ -281,6 +281,32 @@ impl Layer {
         Ok(crate::chnk::Chnk { names, ..runs })
     }
 
+    /// The smallest box holding every tile: its low corner and size, or
+    /// `None` when there are no tiles (`app.chnk()`, which copies out
+    /// everything an app has placed).
+    pub fn bounds(&self) -> Option<(IVec3, IVec3)> {
+        let mut lo = IVec3::MAX;
+        let mut hi = IVec3::MIN;
+        for c in self.chunks.values() {
+            for (i, cell) in c.cells.iter().enumerate() {
+                if cell.0 == 0 {
+                    continue;
+                }
+                // the inverse of `cell_index`: x, then y, then z, z fastest
+                let i = i as i32;
+                let local = ivec3(
+                    i / (CHUNK_SIZE * CHUNK_SIZE),
+                    (i / CHUNK_SIZE) % CHUNK_SIZE,
+                    i % CHUNK_SIZE,
+                );
+                let p = c.pos + local;
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+        }
+        (lo.x <= hi.x).then(|| (lo, hi - lo + IVec3::ONE))
+    }
+
     /** Set multiple tiles from a large array */
     pub fn set_tile_from_buffer(&mut self, instance: &WorldInstance, buffer: &Vec<(String, Vec4)>) {
         for (s, t) in buffer {
@@ -774,6 +800,31 @@ mod batch_tests {
         }
         assert!(!all.is_tile(0, 0, 0), "the last cell cleared the first");
         assert!(all.is_tile(-33, 5, 64));
+    }
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+
+    /// `app.chnk()` copies the box `bounds` gives: the tight box round every
+    /// tile, across chunks and below zero, and none for an empty world.
+    #[test]
+    fn bounds_hold_every_tile() {
+        let instance = WorldInstance::new(0);
+        let mut layer = Layer::new();
+        assert_eq!(layer.bounds(), None);
+        let plain = "plain".to_string();
+        for p in [ivec3(-33, 5, 64), ivec3(40, -2, 3), ivec3(0, 0, 0)] {
+            layer.set_tile(&instance, &plain, 0, p.x, p.y, p.z);
+        }
+        assert_eq!(
+            layer.bounds(),
+            Some((ivec3(-33, -2, 0), ivec3(74, 8, 65)))
+        );
+        // a cleared cell no longer counts, though its chunk stays
+        layer.set_tile(&instance, &String::new(), 0, -33, 5, 64);
+        assert_eq!(layer.bounds(), Some((ivec3(0, -2, 0), ivec3(41, 3, 4))));
     }
 }
 

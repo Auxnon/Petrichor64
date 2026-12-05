@@ -8,10 +8,11 @@
 //! - model-chor, the model editor (Ctrl+M)
 //! - edit-chor, the source editor (Ctrl+E)
 //! - sound-chor, the sound tool (Ctrl+N)
+//! - tile-chor, the tile editor (Ctrl+T)
 //!
 //! With the `studio` feature, build.rs fetches each one's latest `main` (or
 //! the checkout in $IMAGE_CHOR_DIR, $MODEL_CHOR_DIR, $EDIT_CHOR_DIR,
-//! $SOUND_CHOR_DIR) and generates the script lists included below. Run one
+//! $SOUND_CHOR_DIR, $TILE_CHOR_DIR) and generates the script lists included below. Run one
 //! from disk while working on it: `chor game --overlay ~/projects/model-chor`.
 
 mod image_chor {
@@ -30,6 +31,10 @@ mod sound_chor {
     include!(concat!(env!("OUT_DIR"), "/sound_chor.rs"));
 }
 
+mod tile_chor {
+    include!(concat!(env!("OUT_DIR"), "/tile_chor.rs"));
+}
+
 /// The source editor's commit, or "" when it isn't built in.
 pub use edit_chor::EDIT_REV;
 /// The image editor's commit, or "" when it isn't built in.
@@ -38,6 +43,8 @@ pub use image_chor::PAINT_REV;
 pub use model_chor::MODEL_REV;
 /// The sound tool's commit, or "" when it isn't built in.
 pub use sound_chor::SOUND_REV;
+/// The tile editor's commit, or "" when it isn't built in.
+pub use tile_chor::TILE_REV;
 
 /// The scripts of a built-in app, keyed by the directory name it loads under.
 /// None for a tool that isn't built in (no `studio`, or the build couldn't
@@ -48,6 +55,7 @@ pub fn scripts(directory: &str) -> Option<&'static [(&'static str, &'static str)
         crate::command::MODEL_OVERLAY => model_chor::MODEL,
         crate::command::EDIT_OVERLAY => edit_chor::EDIT,
         crate::command::SOUND_OVERLAY => sound_chor::SOUND,
+        crate::command::TILE_OVERLAY => tile_chor::TILE,
         _ => return None,
     };
     (!list.is_empty()).then_some(list)

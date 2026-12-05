@@ -272,6 +272,18 @@ worked out on the Lua thread (`world::cells_on_ray`) and checked in one
 `tile`/`ent:tile` take a `vec3` wherever x, y, z go (`command::spread_point`
 writes it out before the forms are told apart).
 
+`app.chnk` is the overlay's door to the app's tiles: `MainCommmand::AppWorld`
+hands the overlay's Lua thread the *app's* world sender once (kept, and
+asked for again if that world has gone), and from then on it reads
+(`Grab`, `TileCommand::Bounds`) and places (`Place`) on the world thread
+directly, never through main. Textures are mapped per bundle's world, so a
+name only draws in the app's world if the app registered it.
+
+`snap(path)` sets `Core::snap_next`; the next `render_loop` leaves the gui
+out of every pass and copies the post texture (scene and front pass, before
+the CRT shader) out with `snap::record`, the same as `CHOR_SNAP`, then writes
+it through `write_file_bytes_scrubbed`.
+
 A debug build moves whole 32³ storage chunks (a quarter megabyte each) through
 the stack when meshing; a test that places tiles needs a bigger stack than a
 test thread's (see `tile_regions` in `tests/host.rs`).
@@ -299,8 +311,8 @@ ends it with `app.close()` (the leave carries on, `Core::leave_step`) or
 a new `Leave` variant needs an arm in `leave_step`. A second quit while one is
 held goes through. A host's `Instance::load` and the boot-time loads don't ask.
 
-image-chor (Ctrl+P), model-chor (Ctrl+M), edit-chor (Ctrl+E) and sound-chor
-(Ctrl+N) are separate repos compiled in as overlays. Adding one is an entry in
+image-chor (Ctrl+P), model-chor (Ctrl+M), edit-chor (Ctrl+E), sound-chor
+(Ctrl+N) and tile-chor (Ctrl+T) are separate repos compiled in as overlays. Adding one is an entry in
 `editors::ALL` (build.rs), a module and match arm in `builtin.rs`, a
 `*_OVERLAY` constant and toggle in `command.rs`, and a key in
 `controls_evaluate`. Only `scripts/` ships: no assets, no sounds.
