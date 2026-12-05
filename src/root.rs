@@ -106,6 +106,9 @@ pub struct Core {
     pub live_src: std::collections::HashMap<(u8, String), String>,
     /// A quit, load or reset held until the overlays agree (`may_leave`).
     pub leaving: Option<crate::command::Leaving>,
+    /// `snap(path)`: where the next frame's scene goes, as (folder, path in
+    /// it). The render takes it and leaves the gui out of that frame.
+    pub snap_next: Option<(String, String)>,
     /// Set while a held leave is carried out, so it isn't asked about again.
     pub leave_free: bool,
     /// The gear and command strip (strip.rs).
@@ -332,6 +335,7 @@ impl<'core> Core {
             host: Default::default(),
             live_src: Default::default(),
             leaving: None,
+            snap_next: None,
             leave_free: false,
             strip: Default::default(),
             loggy,
@@ -437,6 +441,7 @@ impl<'core> Core {
             host: Default::default(),
             live_src: Default::default(),
             leaving: None,
+            snap_next: None,
             leave_free: false,
             strip: Default::default(),
             loggy,
@@ -809,6 +814,21 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// A texture's current pixels written as a png at `file` inside `dir`
+    /// (`app.png`, `io.png`).
+    pub(crate) fn texture_png(&mut self, texture: &str, dir: &str, file: &str) -> Result<(), String> {
+        let texture = texture.to_string();
+        if self.tex_manager.get_tex_or_not(&texture).is_none() {
+            return Err(format!("no texture {}", texture));
+        }
+        let img = self.tex_manager.get_img(&texture).2;
+        let mut png: Vec<u8> = vec![];
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+        crate::file_util::write_file_bytes_scrubbed(dir, file, &png).map_err(|e| e.to_string())
     }
 
     pub(crate) fn cart_files_dir(&mut self) -> Option<String> {

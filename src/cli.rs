@@ -35,6 +35,9 @@ pub fn run_tool_cli() -> bool {
         if !crate::builtin::SOUND_REV.is_empty() {
             println!("sound-chor {}", crate::builtin::SOUND_REV);
         }
+        if !crate::builtin::TILE_REV.is_empty() {
+            println!("tile-chor {}", crate::builtin::TILE_REV);
+        }
         return true;
     }
     if args.first().map(|a| a.as_str()) == Some("ignore") {

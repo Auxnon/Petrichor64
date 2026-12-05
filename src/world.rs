@@ -33,6 +33,8 @@ pub enum TileCommand {
     Place(std::sync::Arc<crate::chnk::Chnk>, IVec3),
     /// `chnk(x, y, z, w, h, d)`: low corner and size.
     Grab(IVec3, IVec3),
+    /// The box every tile fits in (`app.chnk()`), answered with `Bounds`.
+    Bounds,
     Drop(IVec3),
     /** Retrieve changes before rendering */
     Check(),
@@ -67,6 +69,8 @@ pub enum TileResponse {
     Chunks(Vec<Chunk>, bool),
     Location(Option<[i32; 3]>),
     Grabbed(Result<crate::chnk::Chnk, String>),
+    /// Low corner and size of the box every tile fits in, `None` for no tiles.
+    Bounds(Option<(IVec3, IVec3)>),
 }
 
 pub struct WorldInstance {
@@ -431,6 +435,10 @@ impl World {
                         response.send(TileResponse::Grabbed(layer.grab(&instance, at, size))),
                         &loggy,
                     ),
+                    (TileCommand::Bounds, response) => res_handle(
+                        response.send(TileResponse::Bounds(layer.bounds())),
+                        &loggy,
+                    ),
                     (TileCommand::Check(), response) => {
                         let chunks = layer.get_dirty();
                         let dropped = layer.dropped;
@@ -716,6 +724,28 @@ impl World {
                     _ => Err("chnk: the world didn't answer".to_string()),
                 },
                 _ => Err("chnk: the world is gone".to_string()),
+            }
+        }
+    }
+    /// The low corner and size of the box holding every tile, `None` when
+    /// there are none. Like `grab`, not on the web.
+    pub fn bounds(
+        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+    ) -> Result<Option<(IVec3, IVec3)>, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = sender;
+            return Err("reading tiles back isn't supported on the web yet".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (tx, rx) = sync_channel::<TileResponse>(0);
+            match sender.send((TileCommand::Bounds, tx)) {
+                Ok(_) => match rx.recv() {
+                    Ok(TileResponse::Bounds(b)) => Ok(b),
+                    _ => Err("the world didn't answer".to_string()),
+                },
+                _ => Err("the world is gone".to_string()),
             }
         }
     }

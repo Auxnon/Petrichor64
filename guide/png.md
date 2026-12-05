@@ -19,3 +19,22 @@ Only exists inside an overlay, over an app loaded from a folder.
 ```lua
 if app.png("chor_pal", "assets/crate_pal.png") then cout("saved") end
 ```
+
+### Outside an overlay: io.png
+
+```lua
+---@type fun(texture:string, path:string):boolean
+function io.png(texture, path)
+```
+
+The same for an app's own textures, written relative to its own folder like
+`io.set`. Draw an image, `tex` it under a name, then write it out:
+
+```lua
+local im = img(64, 64)
+im:rect(0, 0, 64, 64, "3a6")
+tex("export", im)
+io.png("export", "exports/export.png")
+```
+
+Without file access there's no `io` table, so no `io.png`.

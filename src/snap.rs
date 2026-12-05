@@ -42,7 +42,7 @@ pub struct Pending {
     height: u32,
     padded_row: u32,
     bgra: bool,
-    path: String,
+    pub path: String,
 }
 
 /// Record a copy of `texture` into a readable buffer on `encoder`.
@@ -98,19 +98,19 @@ pub fn record(
     }
 }
 
-/// After the submit: wait for the copy, then write the PNG.
-pub fn save(device: &wgpu::Device, p: Pending) {
+/// After the submit: wait for the copy and read it back as an image.
+pub fn image(device: &wgpu::Device, p: &Pending) -> Option<image::RgbaImage> {
     let slice = p.buffer.slice(..);
     slice.map_async(wgpu::MapMode::Read, |_| {});
     if device.poll(wgpu::PollType::wait_indefinitely()).is_err() {
         eprintln!("snap: poll failed for {}", p.path);
-        return;
+        return None;
     }
     let data = match slice.get_mapped_range() {
         Ok(d) => d,
         Err(e) => {
             eprintln!("snap: map failed for {}: {e}", p.path);
-            return;
+            return None;
         }
     };
     let mut img = image::RgbaImage::new(p.width, p.height);
@@ -128,8 +128,26 @@ pub fn save(device: &wgpu::Device, p: Pending) {
     }
     drop(data);
     p.buffer.unmap();
+    Some(img)
+}
+
+/// After the submit: wait for the copy, then write the PNG.
+pub fn save(device: &wgpu::Device, p: Pending) {
+    let Some(img) = image(device, &p) else {
+        return;
+    };
     match img.save(&p.path) {
         Ok(()) => println!("snap: saved {}", p.path),
         Err(e) => eprintln!("snap: {}: {}", p.path, e),
     }
+}
+
+/// `snap(path)`: as `save`, but the path is inside `dir` and can't leave it.
+pub fn save_into(device: &wgpu::Device, p: Pending, dir: &str) -> Result<(), String> {
+    let img = image(device, &p).ok_or("the frame couldn't be read back")?;
+    let mut png: Vec<u8> = vec![];
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    crate::file_util::write_file_bytes_scrubbed(dir, &p.path, &png).map_err(|e| e.to_string())
 }

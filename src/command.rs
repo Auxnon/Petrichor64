@@ -3,6 +3,8 @@ use crate::fx::{DriveShape, FilterKind};
 #[cfg(feature = "audio")]
 use crate::lua_define::SoundSender;
 use crate::root::Core;
+/// A bundle's line to its world thread.
+pub type WorldSender = Sender<(TileCommand, SyncSender<TileResponse>)>;
 #[cfg(feature = "silt")]
 #[allow(unused_imports)]
 use crate::silt_str::{lstr, LStr, TableStr};
@@ -989,6 +991,7 @@ function tile(asset, x, y, z, rot) end"
             Option<i32>,
             Option<i32>
         )| {
+            let mut at = None;
             let chnk = match a {
                 Value::Table(region) => {
                     let batch = tile_batch(&region.borrow(), glam::IVec3::ZERO, 0)
@@ -1012,6 +1015,7 @@ function tile(asset, x, y, z, rot) end"
                         return Err(make_err("chnk: a region is x, y, z, w, h, d"));
                     };
                     let size = glam::ivec3(w.unwrap_or(1), h.unwrap_or(1), d.unwrap_or(1));
+                    at = Some(glam::ivec3(x, y, z));
                     std::sync::Arc::new(
                         World::grab(&sender, glam::ivec3(x, y, z), size)
                             .map_err(|e| make_err(&format!("chnk: {e}")))?,
@@ -1023,10 +1027,9 @@ function tile(asset, x, y, z, rot) end"
                     ))
                 }
             };
-            Ok(vm.create_userdata(
-                mc,
-                crate::lua_chnk::LuaChnk::new(chnk, chnk_out.clone()),
-            ))
+            let mut ud = crate::lua_chnk::LuaChnk::new(chnk, chnk_out.clone());
+            ud.at = at;
+            Ok(vm.create_userdata(mc, ud))
         },
         "A box of tiles as a value: from a region table, copied out of the world, or a bundled .chunk file by name. tile(chnk, x, y, z) places it",
         "
@@ -1034,7 +1037,11 @@ function tile(asset, x, y, z, rot) end"
 ---@field w integer
 ---@field h integer
 ---@field d integer
+---@field x integer? the low corner it was copied from, for one copied out of a world
+---@field y integer?
+---@field z integer?
 ---@field save fun(self: chnk, path: string): boolean
+---@field list fun(self: chnk): {x: integer, y: integer, z: integer, name: string, rot: integer}[]
 ---@overload fun(region: table): chnk
 ---@overload fun(name: string): chnk?
 ---@param x integer
@@ -3717,6 +3724,38 @@ function get() end",
             &mut io
         );
 
+        let pitcher = main_pitcher.clone();
+        lua_lib!(
+            "png",
+            move |_, _, (texture, file): (String, String)| {
+                let (tx, rx) = sync_channel::<bool>(0);
+                lua_err!(pitcher.send((bundle_id, MainCommmand::IoPng(texture, file, tx))));
+                Ok(Value::Bool(rx.recv().unwrap_or(false)))
+            },
+            "write a texture out as a png file relative to the game directory",
+            "
+---@param texture string
+---@param path string
+---@return boolean
+function io.png(texture, path) end",
+            &mut io
+        );
+
+        let pitcher = main_pitcher.clone();
+        lua!(
+            "snap",
+            move |_, _, file: String| {
+                let (tx, rx) = sync_channel::<bool>(0);
+                lua_err!(pitcher.send((bundle_id, MainCommmand::Snap(file, false, tx))));
+                Ok(Value::Bool(rx.recv().unwrap_or(false)))
+            },
+            "Save the next frame's scene, without the gui, as a png relative to the game directory",
+            "
+---@param path string
+---@return boolean
+function snap(path) end"
+        );
+
         // `load_apps: false`: no `io.open` (what it's for is loading a cart).
         if policy.load_apps {
             let pitcher = main_pitcher.clone();
@@ -3931,6 +3970,152 @@ function app.write(path, contents) end",
 ---@param path string
 ---@return boolean
 function app.png(texture, path) end",
+            &mut app
+        );
+
+        // `app.chnk`: the app's own tiles, read and written from the overlay.
+        // The app's world sender is asked for once and kept, and asked for
+        // again if that world has gone (an app reload can remake it).
+        let pitcher = main_pitcher.clone();
+        let app_world: std::cell::RefCell<Option<WorldSender>> = std::cell::RefCell::new(None);
+        let world_of = move |fresh: bool| -> Result<WorldSender, LuaError> {
+            if !fresh {
+                if let Some(w) = app_world.borrow().as_ref() {
+                    return Ok(w.clone());
+                }
+            }
+            let (tx, rx) = sync_channel::<Option<WorldSender>>(0);
+            lua_err!(pitcher.send((bundle_id, MainCommmand::AppWorld(tx))));
+            match rx.recv() {
+                Ok(Some(w)) => {
+                    *app_world.borrow_mut() = Some(w.clone());
+                    Ok(w)
+                }
+                _ => Err(make_err("app.chnk: there's no app world to reach")),
+            }
+        };
+        let pitcher = main_pitcher.clone();
+        lua_lib!(
+            "chnk",
+            move |vm,
+                  mc,
+                  (a, b, c, d, e, f): (Value, Value, Value, Value, Value, Value)| {
+                let int = |v: &Value| tile_int(v);
+                match &a {
+                    // app.chnk(): everything the app has placed, or nil
+                    Value::Nil => {
+                        let mut out = None;
+                        for fresh in [false, true] {
+                            let w = world_of(fresh)?;
+                            match World::bounds(&w) {
+                                Ok(b) => {
+                                    out = Some(match b {
+                                        Some((lo, size)) => Some((
+                                            lo,
+                                            World::grab(&w, lo, size)
+                                                .map_err(|e| make_err(&format!("app.chnk: {e}")))?,
+                                        )),
+                                        None => None,
+                                    });
+                                    break;
+                                }
+                                Err(e) if fresh => return Err(make_err(&format!("app.chnk: {e}"))),
+                                Err(_) => {}
+                            }
+                        }
+                        Ok(match out.flatten() {
+                            Some((lo, c)) => vm.create_userdata(
+                                mc,
+                                crate::lua_chnk::LuaChnk::copied(std::sync::Arc::new(c), None, lo),
+                            ),
+                            None => Value::Nil,
+                        })
+                    }
+                    // app.chnk(x, y, z, w, h, d): a box of the app's world
+                    Value::Integer(_) | Value::Number(_) => {
+                        let (Some(x), Some(y), Some(z)) = (int(&a), int(&b), int(&c)) else {
+                            return Err(make_err("app.chnk: a box is x, y, z, w, h, d"));
+                        };
+                        let at = glam::ivec3(x, y, z);
+                        let size = glam::ivec3(
+                            int(&d).unwrap_or(1),
+                            int(&e).unwrap_or(1),
+                            int(&f).unwrap_or(1),
+                        );
+                        let mut got = Err(String::new());
+                        for fresh in [false, true] {
+                            got = World::grab(&world_of(fresh)?, at, size);
+                            if got.is_ok() {
+                                break;
+                            }
+                        }
+                        let c = got.map_err(|e| make_err(&format!("app.chnk: {e}")))?;
+                        Ok(vm.create_userdata(
+                            mc,
+                            crate::lua_chnk::LuaChnk::copied(std::sync::Arc::new(c), None, at),
+                        ))
+                    }
+                    // app.chnk(c, x, y, z) puts it in the app's world;
+                    // app.chnk(c, path) saves it into the app's folder
+                    Value::UserData(ud) => {
+                        let chnk = ud
+                            .borrow()
+                            .downcast_ref::<crate::lua_chnk::LuaChnk, _, _>(|c| Ok(c.data.clone()))
+                            .map_err(|_| make_err("app.chnk: that isn't a chnk"))?;
+                        if let Value::String(path) = &b {
+                            let (tx, rx) = sync_channel::<bool>(0);
+                            lua_err!(pitcher.send((
+                                bundle_id,
+                                MainCommmand::AppBytes(path.to_string(), chnk.encode(), tx)
+                            )));
+                            return Ok(Value::Bool(rx.recv().unwrap_or(false)));
+                        }
+                        let (Some(x), Some(y), Some(z)) = (int(&b), int(&c), int(&d)) else {
+                            return Err(make_err(
+                                "app.chnk: a chnk goes to x, y, z in the app, or to a path in its folder",
+                            ));
+                        };
+                        let count = chnk.count() as i64;
+                        for fresh in [false, true] {
+                            let w = world_of(fresh)?;
+                            let (tx, _rx) = sync_channel::<TileResponse>(0);
+                            if w
+                                .send((TileCommand::Place(chnk.clone(), glam::ivec3(x, y, z)), tx))
+                                .is_ok()
+                            {
+                                return Ok(Value::Integer(count));
+                            }
+                        }
+                        Err(make_err("app.chnk: the app's world is gone"))
+                    }
+                    _ => Err(make_err(
+                        "app.chnk: pass nothing, a box x, y, z, w, h, d, or a chnk and where it goes",
+                    )),
+                }
+            },
+            "overlay only: the app's tiles as a chnk (all of them, or a box), placed into the app's world, or saved into its folder",
+            "
+---@overload fun():chnk? every tile the app has placed; its x, y, z are the low corner
+---@overload fun(x:integer, y:integer, z:integer, w?:integer, h?:integer, d?:integer):chnk a box of the app's world
+---@overload fun(c:chnk, x:integer, y:integer, z:integer):integer put it in the app's world
+---@overload fun(c:chnk, path:string):boolean save it as a .chunk file in the app's folder
+function app.chnk(...) end",
+            &mut app
+        );
+
+        let pitcher = main_pitcher.clone();
+        lua_lib!(
+            "snap",
+            move |_, _, file: String| {
+                let (tx, rx) = sync_channel::<bool>(0);
+                lua_err!(pitcher.send((bundle_id, MainCommmand::Snap(file, true, tx))));
+                Ok(Value::Bool(rx.recv().unwrap_or(false)))
+            },
+            "overlay only: save the next frame's scene, without the gui, as a png in the app being edited",
+            "
+---@param path string
+---@return boolean
+function app.snap(path) end",
             &mut app
         );
 
@@ -4958,6 +5143,8 @@ pub const MODEL_OVERLAY: &str = "builtin:model";
 pub const EDIT_OVERLAY: &str = "builtin:edit";
 /// Directory name of the built-in sound tool overlay (`src/builtin.rs`).
 pub const SOUND_OVERLAY: &str = "builtin:sound";
+/// Directory name of the built-in tile editor overlay (`src/builtin.rs`).
+pub const TILE_OVERLAY: &str = "builtin:tile";
 
 /// Ctrl+P: open the paint overlay over the running app, or close it if it's
 /// up. Refused while the app has `attr{lock=true}` — locking out the engine's
@@ -4998,6 +5185,17 @@ pub fn toggle_sound_overlay(core: &mut Core) {
         core,
         SOUND_OVERLAY,
         "the sound tool isn't built into this chor (it needs the studio feature, and github.com/Auxnon/sound-chor at build time)",
+    );
+}
+
+/// Ctrl+T: the tile editor overlay (github.com/Auxnon/tile-chor), the same
+/// way: it draws into the app's own tiles (`app.chnk`) and saves them as a
+/// chunk, a png or a picture of the scene in the app's folder.
+pub fn toggle_tile_overlay(core: &mut Core) {
+    toggle_builtin_overlay(
+        core,
+        TILE_OVERLAY,
+        "the tile editor isn't built into this chor (it needs the studio feature, and github.com/Auxnon/tile-chor at build time)",
     );
 }
 
@@ -5860,6 +6058,15 @@ pub enum MainCommmand {
     AppPick(bool, Option<(f32, f32)>, SyncSender<Option<PickOut>>),
     /// `app.png(texture, path)`: a texture written out as a png in the app.
     AppPng(String, String, SyncSender<bool>),
+    /// `io.png(texture, path)`: the same, into the cart's own folder.
+    IoPng(String, String, SyncSender<bool>),
+    /// `app.chnk(c, path)`: bytes written into the app's folder.
+    AppBytes(String, Vec<u8>, SyncSender<bool>),
+    /// `app.chnk(...)`: the line to the app's world, to read and place tiles.
+    AppWorld(SyncSender<Option<WorldSender>>),
+    /// `snap(path)` / `app.snap(path)` (the bool): the next frame's scene,
+    /// without the gui, saved as a png in the cart's folder or the app's.
+    Snap(String, bool, SyncSender<bool>),
     /// `app.mesh(hit)`: the triangles of a picked tile or entity.
     AppMesh(MeshIn, SyncSender<Result<MeshOut, String>>),
     /// `app.hide(hit, on)`: hide or show a picked tile or entity.

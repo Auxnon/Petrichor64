@@ -1,5 +1,12 @@
 # silt bugs found writing the editor overlay
 
+> **Open, found 2026-12-05 building tile-chor, on the engine's pin (`e647961`):
+> assigning several table fields in one statement fails.** `t.a, t.b = 1, 2`
+> stops the script with "Cannot perform table operations on a non-table value
+> (string)" at the statement, for a local or a global table and for constant or
+> variable values. `local a, b = 1, 2` and single assignments are fine. Write
+> one field per statement until it's fixed.
+
 > **Re-checked 2026-11-23 on silt `main` @ `beffd55` (the engine's pin):** every
 > numbered bug here is fixed, #5 and #15 included, and float keys now equal
 > integer keys. Checked in a cart: nested calls in arguments and constructors,
