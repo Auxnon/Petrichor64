@@ -4280,6 +4280,37 @@ impl Core {
                 MainCommmand::MicRecord(_, _, tx) => {
                     self.log_check(tx.send(false));
                 }
+                #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
+                MainCommmand::MicLive(ch, tx) => {
+                    // Like `mic`, the input stream lives here on the main thread
+                    // (cpal streams aren't Send). One stays open while any
+                    // channel hears it; moving channels reuses it.
+                    let live = match ch {
+                        Some(ch) => {
+                            if self.mic_live.is_none() {
+                                match crate::sound::open_live_mic() {
+                                    Ok(stream) => self.mic_live = Some(stream),
+                                    Err(e) => self.log(LogType::ConfigError, &format!("!!hear: {}", e)),
+                                }
+                            }
+                            let on = self.mic_live.is_some();
+                            if on {
+                                let _ = self.singer.send(crate::sound::SoundCommand::Hear(Some(ch)));
+                            }
+                            on
+                        }
+                        None => {
+                            let _ = self.singer.send(crate::sound::SoundCommand::Hear(None));
+                            self.mic_live = None;
+                            false
+                        }
+                    };
+                    self.log_check(tx.send(live));
+                }
+                #[cfg(not(all(feature = "audio", not(target_arch = "wasm32"))))]
+                MainCommmand::MicLive(_, tx) => {
+                    self.log_check(tx.send(false));
+                }
                 MainCommmand::Read(path, tx) => {
                     println!("read {}", path);
                     let pak = match self.cart_files_dir() {

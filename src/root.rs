@@ -50,6 +50,10 @@ pub struct Core {
     pub mic_stream: Option<cpal::Stream>,
     #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
     pub mic_done: Arc<std::sync::atomic::AtomicBool>,
+    /// The live input stream `hear(ch)` opened, held open until `hear()` or the
+    /// next app load drops it (releasing the microphone).
+    #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
+    pub mic_live: Option<cpal::Stream>,
     /// Web audio output (wasm): schedules PCM chunks on the AudioContext clock.
     /// Pumped once per frame; replaces the native cpal stream.
     #[cfg(all(feature = "audio", target_arch = "wasm32"))]
@@ -314,6 +318,8 @@ impl<'core> Core {
             mic_stream: None,
             #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
             mic_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
+            mic_live: None,
             #[cfg(all(feature = "audio", target_arch = "wasm32"))]
             web_audio,
             #[cfg(feature = "audio")]
@@ -422,6 +428,8 @@ impl<'core> Core {
             mic_stream: None,
             #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
             mic_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
+            mic_live: None,
             #[cfg(feature = "audio")]
             singer,
             #[cfg(feature = "audio")]

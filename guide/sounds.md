@@ -38,6 +38,10 @@ A voice record: `level` is volume × envelope (how loud it is now, `0..1`);
 `kind` is `0` an oscillator, `1` a sample, `2` a sung note; `releasing` is `1`
 once its note-off has passed (it's fading out).
 
+After the voices come two more: the channel the live microphone plays into
+(`hear`; `-1` when it's off), and the mic's peak level since the last snapshot.
+With `v = 6 + nch + nseq * 9 + nvoice * 7`, they're `S[v]` and `S[v + 1]`.
+
 ```lua
 S = nil
 function loop()

@@ -148,6 +148,125 @@ pub fn init_sound(audience: Receiver<SoundCommand>) -> anyhow::Result<cpal::Stre
     }
 }
 
+/// Live microphone input (`hear`): the input stream's callback writes mono
+/// samples here and the mixer reads them a little behind, so a voice can play
+/// through a channel's effects as it's spoken. One writer, one reader, no locks:
+/// the writer publishes how many samples it has written, and the reader keeps
+/// its own position. A ring of 2^15 samples is ~0.7s at 48kHz, far more than the
+/// lag the reader keeps.
+pub struct LiveIn {
+    buf: Box<[std::sync::atomic::AtomicU32]>,
+    /// Samples written so far (the next write goes at `written & MASK`).
+    written: std::sync::atomic::AtomicUsize,
+    /// The input device's sample rate, as f32 bits (0 until a stream opens).
+    rate: std::sync::atomic::AtomicU32,
+}
+
+const LIVE_LEN: usize = 1 << 15;
+const LIVE_MASK: usize = LIVE_LEN - 1;
+
+impl LiveIn {
+    pub fn new() -> Self {
+        Self {
+            buf: (0..LIVE_LEN).map(|_| std::sync::atomic::AtomicU32::new(0)).collect(),
+            written: std::sync::atomic::AtomicUsize::new(0),
+            rate: std::sync::atomic::AtomicU32::new(0),
+        }
+    }
+    pub fn set_rate(&self, hz: f32) {
+        self.rate.store(hz.to_bits(), std::sync::atomic::Ordering::Release);
+    }
+    fn rate(&self) -> f32 {
+        f32::from_bits(self.rate.load(std::sync::atomic::Ordering::Acquire))
+    }
+    /// Append one sample (the input callback; the only writer).
+    pub fn push(&self, s: f32) {
+        use std::sync::atomic::Ordering;
+        let w = self.written.load(Ordering::Relaxed);
+        self.buf[w & LIVE_MASK].store(s.to_bits(), Ordering::Relaxed);
+        self.written.store(w.wrapping_add(1), Ordering::Release);
+    }
+    fn written(&self) -> usize {
+        self.written.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn at(&self, i: usize) -> f32 {
+        f32::from_bits(self.buf[i & LIVE_MASK].load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl Default for LiveIn {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The native output's live input (what `hear` opens the mic into).
+pub static LIVE_IN: LazyLock<Arc<LiveIn>> = LazyLock::new(|| Arc::new(LiveIn::new()));
+
+/// How far behind the newest input sample the mixer reads: enough to ride out
+/// the input device delivering in blocks, little enough to talk over. If it
+/// falls further behind than `LIVE_MAX_LAG` (a stall, a slow device), it skips
+/// ahead to `LIVE_LAG` rather than slowly drifting later.
+const LIVE_LAG: f64 = 0.03;
+const LIVE_MAX_LAG: f64 = 0.12;
+/// A speaking voice into a laptop mic peaks around 0.1-0.3; this brings it near
+/// an instrument note's level before the channel's own gain.
+const LIVE_GAIN: f32 = 2.0;
+
+/// Open the default input device and stream it into `LIVE_IN` until the
+/// returned stream is dropped (which releases the microphone).
+#[cfg(all(feature = "host-io", not(target_arch = "wasm32")))]
+pub fn open_live_mic() -> anyhow::Result<cpal::Stream> {
+    let host = cpal::default_host();
+    let device = host
+        .default_input_device()
+        .ok_or_else(|| anyhow::anyhow!("no audio input device found"))?;
+    let config = device.default_input_config()?;
+    let channels = config.channels() as usize;
+    LIVE_IN.set_rate(config.sample_rate().0 as f32);
+    log::info!("hear: {} Hz, {} ch, live", config.sample_rate().0, channels);
+    let stream_config: cpal::StreamConfig = config.clone().into();
+    let stream = match config.sample_format() {
+        cpal::SampleFormat::F32 => live_stream::<f32>(&device, &stream_config, channels),
+        cpal::SampleFormat::I16 => live_stream::<i16>(&device, &stream_config, channels),
+        cpal::SampleFormat::U16 => live_stream::<u16>(&device, &stream_config, channels),
+        cpal::SampleFormat::I32 => live_stream::<i32>(&device, &stream_config, channels),
+        cpal::SampleFormat::F64 => live_stream::<f64>(&device, &stream_config, channels),
+        other => Err(anyhow::anyhow!("unsupported mic sample format {:?}", other)),
+    }?;
+    stream.play()?;
+    Ok(stream)
+}
+
+#[cfg(all(feature = "host-io", not(target_arch = "wasm32")))]
+fn live_stream<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    channels: usize,
+) -> anyhow::Result<cpal::Stream>
+where
+    T: cpal::SizedSample + Send + 'static,
+    f32: cpal::FromSample<T>,
+{
+    let live = LIVE_IN.clone();
+    let ch = channels.max(1);
+    let stream = device.build_input_stream(
+        config,
+        move |data: &[T], _: &cpal::InputCallbackInfo| {
+            for frame in data.chunks(ch) {
+                let mut sum = 0.0f32;
+                for s in frame {
+                    sum += <f32 as cpal::FromSample<T>>::from_sample_(*s);
+                }
+                live.push(sum / ch as f32);
+            }
+        },
+        |err| log::warn!("hear: mic stream error: {}", err),
+        None,
+    )?;
+    Ok(stream)
+}
+
 /// Name the captured microphone audio is filed under in the loaded-sound bank, so
 /// `smpl(id, 'mic')` can rebind the last recording to more slots.
 pub const MIC_BANK_NAME: &str = "mic";
@@ -352,6 +471,10 @@ pub struct SoundState {
     /// Each channel's peak output (after its effects and gain) since the last
     /// snapshot.
     pub peaks: Vec<f32>,
+    /// The channel the live input (`hear`) plays into, and its peak since the
+    /// last snapshot.
+    pub live: Option<usize>,
+    pub mic: f32,
     pub seqs: Vec<SeqState>,
     pub voices: Vec<VoiceState>,
 }
@@ -405,13 +528,14 @@ pub fn make_mixer_boxed(
     sample_rate: f32,
     audience: Receiver<SoundCommand>,
 ) -> Box<dyn FnMut() -> f32> {
-    Box::new(make_mixer(sample_rate, audience, None))
+    Box::new(make_mixer(sample_rate, audience, None, None))
 }
 
 fn make_mixer(
     sample_rate: f32,
     audience: Receiver<SoundCommand>,
     state: Option<Arc<Mutex<SoundState>>>,
+    live: Option<Arc<LiveIn>>,
 ) -> impl FnMut() -> f32 {
     // Master gain feeding a soft limiter (the tanh below): single notes stay
     // loud and ~linear, dense polyphony compresses instead of hard-clipping.
@@ -459,6 +583,11 @@ fn make_mixer(
     // Per-channel peaks since the last snapshot, and frames until the next.
     let mut peaks: Vec<f32> = vec![0.0; NUM_CH];
     let mut until_state: u32 = 0;
+    // Live input (`hear`): the channel it plays into, the reader's position in
+    // input samples, and its peak since the last snapshot.
+    let mut live_ch: Option<usize> = None;
+    let mut live_pos: f64 = 0.0;
+    let mut mic_peak: f32 = 0.0;
 
     move || -> f32 {
         // Drain every pending command each sample so triggers are effectively
@@ -638,7 +767,19 @@ fn make_mixer(
                         instruments.insert(id, Instrument::sample(id).with_env(env));
                     }
                 }
+                SoundCommand::Hear(ch) => {
+                    // Start (or move) the live input: read from just behind the
+                    // newest sample, not from wherever the ring last stood.
+                    if let Some(l) = live.as_ref() {
+                        if live_ch.is_none() && ch.is_some() {
+                            let lag = (l.rate() as f64 * LIVE_LAG).max(1.0);
+                            live_pos = l.written() as f64 - lag;
+                        }
+                    }
+                    live_ch = ch.map(|c| c.min(NUM_CH - 1));
+                }
                 SoundCommand::Reset => {
+                    live_ch = None;
                     // App (re)load: wipe user-defined instruments/samples, the
                     // loaded-file bank, and silence every voice so a removed
                     // `smpl`/`instr` (or a since-deleted sound file) can't linger.
@@ -868,9 +1009,38 @@ fn make_mixer(
         }
         frames += 1;
 
+        // One live input sample per output sample, resampled from the input
+        // rate by linear interpolation, kept between LIVE_LAG and LIVE_MAX_LAG
+        // behind the newest input.
+        let mut live_s = 0.0f32;
+        if let (Some(_), Some(l)) = (live_ch, live.as_ref()) {
+            let rate = l.rate() as f64;
+            if rate > 0.0 {
+                let w = l.written() as f64;
+                if w - live_pos > rate * LIVE_MAX_LAG || live_pos > w {
+                    live_pos = w - rate * LIVE_LAG;
+                }
+                if live_pos >= 0.0 && live_pos + 1.0 < w {
+                    let i = live_pos.floor();
+                    let f = (live_pos - i) as f32;
+                    let a = l.at(i as usize);
+                    let b = l.at(i as usize + 1);
+                    live_s = (a + (b - a) * f) * LIVE_GAIN;
+                    live_pos += rate / sample_rate as f64;
+                }
+                if live_s.abs() > mic_peak {
+                    mic_peak = live_s.abs();
+                }
+            }
+        }
+
         let mut mix = 0.0f32;
         for (ci, chan) in channels.iter_mut().enumerate() {
             let mut ch_out = 0.0f32;
+            // The live input runs through the channel's effects like its voices.
+            if live_ch == Some(ci) {
+                ch_out += live_s;
+            }
             for l in 0..chan.lanes() {
                 // Start the next queued note when this lane is idle.
                 if chan.current[l].is_none() {
@@ -1007,6 +1177,9 @@ fn make_mixer(
                     s.bpm = bpm;
                     s.peaks.clear();
                     s.peaks.extend_from_slice(&peaks);
+                    s.live = live_ch;
+                    s.mic = mic_peak;
+                    mic_peak = 0.0;
                     peaks.iter_mut().for_each(|p| *p = 0.0);
                     s.seqs.clear();
                     if s.seqs.capacity() < MAX_SEQS {
@@ -1097,6 +1270,7 @@ where
         config.sample_rate.0 as f32,
         audience,
         Some(SOUND_STATE.clone()),
+        Some(LIVE_IN.clone()),
     );
     let err_fn = |err| eprintln!("audio stream error: {}", err);
     // Dev aids for checking sound without ears: `CHOR_WAV=path` records the master
@@ -1225,7 +1399,7 @@ impl WebAudioOut {
         let chunk_frames = (sr * 0.03).round().max(64.0) as usize; // ~30ms chunks
         log::info!("web audio: {} Hz, {}-frame chunks", sr, chunk_frames);
         Ok(Self {
-            mixer: Box::new(make_mixer(sr, audience, None)),
+            mixer: Box::new(make_mixer(sr, audience, None, None)),
             ctx,
             next_time: 0.0,
             chunk_frames,
@@ -2334,6 +2508,8 @@ impl Instrument {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum SoundCommand {
+    /// Play the live input into this channel (through its effects), or stop.
+    Hear(Option<usize>),
     /// Transport tempo, shared by every channel. One clock with per-channel
     /// subdivisions is what gives polyrhythm; independent tempos per channel would
     /// only give drift (see PLAN.md, sound clock).
@@ -2620,6 +2796,57 @@ mod tests {
         hits.len() == want.len() && hits.iter().zip(want).all(|(&h, &w)| h >= w && h < w + 100)
     }
 
+    /// `hear`: input written into the live ring plays out of its channel at the
+    /// output rate (a 44.1kHz tone comes out at its own pitch at 48kHz), shows in
+    /// the snapshot, goes through the channel's gain, and stops on `Hear(None)`.
+    #[test]
+    fn live_input_plays_through_its_channel() {
+        let (tx, rx) = channel::<SoundCommand>();
+        let live = Arc::new(LiveIn::new());
+        live.set_rate(44100.0);
+        let st = Arc::new(Mutex::new(SoundState::default()));
+        let mut mixer = make_mixer(48000.0, rx, Some(st.clone()), Some(live.clone()));
+        let tone = |live: &LiveIn, from: usize, n: usize| {
+            for i in from..from + n {
+                live.push((i as f32 * 330.0 / 44100.0 * TWO_PI).sin() * 0.2);
+            }
+        };
+        // A device delivers in blocks: ~10ms of input per 10ms of output.
+        let mut fed = 0;
+        let mut run = |mixer: &mut dyn FnMut() -> f32, ms: usize, fed: &mut usize| {
+            let mut out = Vec::new();
+            for _ in 0..ms / 10 {
+                tone(&live, *fed, 441);
+                *fed += 441;
+                for _ in 0..480 {
+                    out.push(mixer());
+                }
+            }
+            out
+        };
+        let quiet = run(&mut mixer, 200, &mut fed);
+        assert!(quiet.iter().all(|v| v.abs() < 1e-6), "plays before hear");
+        tx.send(SoundCommand::Hear(Some(4))).unwrap();
+        let out = run(&mut mixer, 500, &mut fed);
+        let tail = &out[out.len() - 9600..];
+        let peak = tail.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.1, "live input quiet: {}", peak);
+        // Pitch by zero crossings over the last 0.2s: 330Hz = 66 rising.
+        let rising = tail.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        assert!((64..=68).contains(&rising), "pitch off: {} crossings", rising);
+        let s = st.lock().unwrap().clone();
+        assert_eq!(s.live, Some(4));
+        assert!(s.mic > 0.1 && s.peaks[4] > 0.05, "{} {:?}", s.mic, s.peaks);
+        // Through the channel: its gain silences it.
+        tx.send(SoundCommand::FadeChannel(4, 0.0, 0.0)).unwrap();
+        let out = run(&mut mixer, 100, &mut fed);
+        assert!(out[480..].iter().all(|v| v.abs() < 1e-4), "ignored channel gain");
+        tx.send(SoundCommand::FadeChannel(4, 0.0, 1.0)).unwrap();
+        tx.send(SoundCommand::Hear(None)).unwrap();
+        let out = run(&mut mixer, 100, &mut fed);
+        assert!(out.iter().all(|v| v.abs() < 1e-4), "still playing after stop");
+    }
+
     /// The mixer's snapshot follows a running sequence: its pass, phase and hit
     /// count, the voice it started, and the channel's level.
     #[test]
@@ -2630,7 +2857,7 @@ mod tests {
         sq.channel = 3;
         tx.send(SoundCommand::Sequence(sq)).unwrap();
         let st = Arc::new(Mutex::new(SoundState::default()));
-        let mut mixer = make_mixer(48000.0, rx, Some(st.clone()));
+        let mut mixer = make_mixer(48000.0, rx, Some(st.clone()), None);
         // 1.05 beats in: the second step (beat 1) is sounding (its notes are
         // 0.1 beats long).
         for _ in 0..25200 {

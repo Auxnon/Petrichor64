@@ -2240,6 +2240,10 @@ function seq(id, steps, cfg) end"
                     put!(tb, i(v.kind as usize));
                     put!(tb, i(v.releasing as usize));
                 }
+                // After the voices so the layout before them stays put: the
+                // channel `hear` plays into (-1: none) and the mic's peak.
+                put!(tb, Value::Integer(s.live.map(|c| c as i64).unwrap_or(-1)));
+                put!(tb, f(s.mic));
             }
             #[cfg(not(all(feature = "audio", not(target_arch = "wasm32"))))]
             {
@@ -2601,6 +2605,32 @@ function verb(channel, room, damp, wet) end"
 ---@param secs number? capture length in seconds (default 1, max 10)
 ---@return boolean started (or, with no args, whether a capture is running)
 function mic(id, secs) end"
+    );
+
+    let pitcher = main_pitcher.clone();
+    lua!(
+        "hear",
+        move |_, _, ch: Option<Value>| {
+            // `hear(ch)` plays the microphone live into channel `ch`, through its
+            // effects; `hear()` / `hear(false)` stops and releases the mic. Like
+            // `mic`, only an explicit call ever opens it.
+            let ch = match ch {
+                Some(Value::Integer(n)) => Some(n.max(0) as usize),
+                Some(Value::Number(n)) => Some(n.max(0.) as usize),
+                _ => None,
+            };
+            if !mic_on && ch.is_some() {
+                return Ok(Value::Bool(false));
+            }
+            let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(0);
+            lua_err!(pitcher.send((bundle_id, MainCommmand::MicLive(ch, tx))));
+            Ok(Value::Bool(rx.recv().unwrap_or(false)))
+        },
+        "Play the microphone live into a channel, through its effects: hear(ch); hear() stops",
+        "
+---@param ch integer|false|nil channel to play the mic into; omit or false to stop and release the mic
+---@return boolean live whether the mic is now playing
+function hear(ch) end"
     );
 
     #[cfg(feature = "audio")]
@@ -5474,6 +5504,11 @@ async fn async_load_app(
         // a since-removed `smpl`/`instr` doesn't keep playing the stale definition.
         #[cfg(feature = "audio")]
         let _ = core.singer.send(SoundCommand::Reset);
+        // A live mic belongs to the app that asked for it.
+        #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
+        {
+            core.mic_live = None;
+        }
         // MIDI hardware outlives a reload (like the audio stream), but the new app
         // shouldn't inherit the old one's queued events or held notes.
         #[cfg(all(feature = "midi", not(target_arch = "wasm32")))]
@@ -6029,6 +6064,9 @@ pub enum MainCommmand {
     /// has to be built and owned on the main thread (cpal streams aren't Send),
     /// hence the round trip.
     MicRecord(Option<usize>, f32, SyncSender<bool>),
+    /// `hear(ch)`: stream the microphone live into channel `ch`; `None` stops it
+    /// and releases the mic. Replies whether it's live.
+    MicLive(Option<usize>, SyncSender<bool>),
     Null(),
     Stats(),
     Read(String, SyncSender<Option<String>>),
@@ -6146,6 +6184,7 @@ impl MainCommmand {
             MainCommmand::Quit(u) => *u == 0 || policy.load_apps,
             // A query (`None`) never opens the mic.
             MainCommmand::MicRecord(Some(_), ..) => policy.audio && policy.mic,
+            MainCommmand::MicLive(Some(_), _) => policy.audio && policy.mic,
             MainCommmand::HostSend(_) | MainCommmand::HostCall(..) => policy.host_messages,
             _ => true,
         }
@@ -7400,6 +7439,9 @@ mod policy_tests {
         };
         assert!(!MainCommmand::MicRecord(Some(1), 1.0, tx.clone()).allowed_by(&muted));
         assert!(MainCommmand::MicRecord(None, 1.0, tx).allowed_by(&muted));
+        let (tx, _rx) = std::sync::mpsc::sync_channel::<bool>(1);
+        assert!(!MainCommmand::MicLive(Some(1), tx.clone()).allowed_by(&muted));
+        assert!(MainCommmand::MicLive(None, tx).allowed_by(&muted));
     }
 
     /// A dropped image is opened, and shrunk to fit `max` keeping its shape.
