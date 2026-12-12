@@ -224,6 +224,9 @@ impl Instance {
                     Button::Forward => 3,
                 };
                 core.global.mouse_buttons[i] = val;
+                if pressed {
+                    core.global.mouse_tap[i] = true;
+                }
             }
             // Summed: a frame can see several wheel events (a fast spin, a
             // touchpad).
@@ -271,6 +274,7 @@ impl Instance {
                             core.global.mouse_pos.x = x / w;
                             core.global.mouse_pos.y = y / h;
                             core.global.mouse_buttons[0] = 1.0;
+                            core.global.mouse_tap[0] = true;
                         }
                     }
                     TouchPhase::Move => {
@@ -389,15 +393,16 @@ impl Instance {
         core.refresh_cursor_ray();
 
         // The pointer and analogue state, into the float part of the bits.
+        let held = core.global.take_buttons();
         let g = &core.global;
         let a = &mut self.bits.1;
         a[0] = g.mouse_pos.x;
         a[1] = g.mouse_pos.y;
         a[2] = g.mouse_delta.x;
         a[3] = g.mouse_delta.y;
-        a[4] = g.mouse_buttons[0];
-        a[5] = g.mouse_buttons[1];
-        a[6] = g.mouse_buttons[2];
+        a[4] = held[0];
+        a[5] = held[1];
+        a[6] = held[2];
         // mus().scroll: the wheel (vertical), else a sideways scroll
         a[7] = g.scroll_amount();
         a[8] = g.cursor_projected_pos.x;

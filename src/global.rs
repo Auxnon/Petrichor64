@@ -34,6 +34,11 @@ pub struct Global {
     pub mouse_pos: Vec2,
     pub mouse_click_pos: Vec2,
     pub mouse_buttons: [f32; 4],
+    /// A button pressed since the last tick read them (`take_buttons`). A
+    /// touchpad tap sends its press and release a few ms apart, inside one
+    /// tick, so without this the button never looks down and the click is
+    /// lost.
+    pub mouse_tap: [bool; 4],
     /// Every finger on the screen, for `touches()`: slot i holds the finger
     /// (or pen). A finger keeps its slot while it's down, so a script can follow
     /// one across frames by slot.
@@ -158,6 +163,7 @@ impl Global {
             mouse_pos: vec2(0., 0.),
             mouse_click_pos: vec2(0., 0.),
             mouse_buttons: [0.; 4],
+            mouse_tap: [false; 4],
             touches: [None; TOUCH_SLOTS],
             safe_inset: [0.; 4],
             mouse_delta: vec2(0., 0.),
@@ -243,6 +249,19 @@ impl Global {
     }
 
     /** wipe only significant variables that could hurt a new game after reset */
+    /// Left, right and middle as this tick hands them to Lua: down if held,
+    /// or pressed at all since the last tick (`mouse_tap`), which is cleared.
+    pub fn take_buttons(&mut self) -> [f32; 3] {
+        let mut out = [0.; 3];
+        for i in 0..3 {
+            if self.mouse_buttons[i] > 0. || self.mouse_tap[i] {
+                out[i] = 1.;
+            }
+            self.mouse_tap[i] = false;
+        }
+        out
+    }
+
     pub fn clean(&mut self) {
         self.mouse_pos.x = 0.;
         self.mouse_pos.y = 0.;
@@ -546,5 +565,20 @@ mod touch_tests {
             [9f32; crate::types::ANALOG_TOUCH],
             "the mouse is left alone"
         );
+    }
+
+    /// A tap whose press and release both land before the tick reads the
+    /// buttons still shows as down for that one tick, then up.
+    #[test]
+    fn a_tap_inside_one_tick_is_still_a_click() {
+        let mut g = Global::new();
+        g.mouse_buttons[0] = 1.;
+        g.mouse_tap[0] = true;
+        g.mouse_buttons[0] = 0.;
+        assert_eq!(g.take_buttons()[0], 1., "seen down once");
+        assert_eq!(g.take_buttons()[0], 0., "then up");
+        g.mouse_buttons[1] = 1.;
+        assert_eq!(g.take_buttons()[1], 1., "a held button stays down");
+        assert_eq!(g.take_buttons()[1], 1.);
     }
 }

@@ -1,5 +1,6 @@
 ## UNRELEASED
 
+- A touchpad tap clicks: its press and release often land inside one tick, and the button was only ever seen up. A press now shows as down for at least the tick that reads it (`Global::take_buttons`)
 - **An open tool lives through the app's reload untouched.** Reloading the app (a save that changes top-level code, Ctrl+R) used to drop every model and repack every texture, the tools' included, and reset the camera, so the source editor's pane flashed while it rebuilt. Models now belong to the bundle that made them and only the reloaded one's go; tools' textures pack in their own region of the atlas that an app's repack leaves alone; a tool driving the view keeps its camera
 - `--features kitchensink` builds again (the embedded web build broke on the overlay resolution)
 - `chor pack` names a bundle's files relative to the game (`witch/assets/cat.png`), as sharing does. It used to store each file's full path on the packing machine, home folder and user name included, in every `.game.png` it made

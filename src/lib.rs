@@ -1342,14 +1342,15 @@ impl ApplicationHandler for App {
                     // copy the mouse/analog state from core.global into bits.1,
                     // mirroring the native about_to_wait input copy.
                     if let Some(i) = self.inst.as_mut() {
+                        let held = i.core.global.take_buttons();
                         let g = &i.core.global;
                         i.bits.1[0] = g.mouse_pos.x;
                         i.bits.1[1] = g.mouse_pos.y;
                         i.bits.1[2] = g.mouse_delta.x;
                         i.bits.1[3] = g.mouse_delta.y;
-                        i.bits.1[4] = g.mouse_buttons[0];
-                        i.bits.1[5] = g.mouse_buttons[1];
-                        i.bits.1[6] = g.mouse_buttons[2];
+                        i.bits.1[4] = held[0];
+                        i.bits.1[5] = held[1];
+                        i.bits.1[6] = held[2];
                         // mus().scroll: the wheel (vertical), else a sideways scroll
                         i.bits.1[7] = g.scroll_amount();
                         i.bits.1[8] = g.cursor_projected_pos.x;
