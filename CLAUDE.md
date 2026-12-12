@@ -188,9 +188,15 @@ repacks the atlas. An overlay with 3D of its own has to rebuild after it
 
 ## Overlays hand over and borrow resolution (`app.tool`, `Core::overlay_res`)
 
-`app.tool(name, asset)` (`command::open_tool`) sleeps the caller, wakes or
-loads the named built-in tool, and calls its `wake('open', asset)`; a freshly
-loaded tool hears that right after `main()`, before it has a camera. An
+`app.tool(name, asset)` (`command::open_tool`) finds a tool by name
+(`command::tool_key`: an overlay already loaded, built in or from disk, then a
+built-in one this build has), sleeps the caller and calls the tool's
+`wake('open', asset)`; a freshly loaded tool hears that right after `main()`,
+before it has a camera. It returns the name, or nil. The tools are separate
+apps a build may leave out, so never assume one exists: a missing one opens
+the "no signal" stand-in (`open_nil_tool`, `src/nil_tool.lua`, `builtin:nil`)
+from `app.tool`, the tool keys and the strip alike, and closing it wakes the
+tool that was up (`Core::nil_return`). An
 overlay's `attr{resolution}` goes to `Core::overlay_res`, not the app's
 `crt_resolution`, and `Core::render_resolution` uses it only while that
 overlay is awake (the render loop and the post pass's uniform both read it).

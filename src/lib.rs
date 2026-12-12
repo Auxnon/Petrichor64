@@ -4643,8 +4643,9 @@ impl Core {
                     }
                 }
                 MainCommmand::AppDoze => self.sleep_overlay(id),
-                MainCommmand::AppTool(name, asset) => {
-                    crate::command::open_tool(self, id, &name, asset)
+                MainCommmand::AppTool(name, asset, tx) => {
+                    let out = crate::command::open_tool(self, id, &name, asset);
+                    self.log_check(tx.send(out));
                 }
                 MainCommmand::DozeAnswer(ok) => self.doze_answer(id, ok),
                 MainCommmand::CloseAnswer(ok) => {

@@ -119,6 +119,9 @@ pub struct Core {
     /// that overlay is awake, and the app's own resolution comes back when it
     /// sleeps or closes (`render_resolution`).
     pub overlay_res: Option<(u8, f32)>,
+    /// The tool that was up when the "no signal" stand-in opened over it
+    /// (`open_nil_tool`): woken again when the stand-in closes.
+    pub nil_return: Option<u8>,
     /// The gear and command strip (strip.rs).
     pub strip: crate::strip::State,
 }
@@ -348,6 +351,7 @@ impl<'core> Core {
             snap_next: None,
             leave_free: false,
             overlay_res: None,
+            nil_return: None,
             strip: Default::default(),
             loggy,
             gfx,
@@ -457,6 +461,7 @@ impl<'core> Core {
             snap_next: None,
             leave_free: false,
             overlay_res: None,
+            nil_return: None,
             strip: Default::default(),
             loggy,
             completed_bundles: FxHashMap::default(),

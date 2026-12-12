@@ -46,6 +46,10 @@ pub use sound_chor::SOUND_REV;
 /// The tile editor's commit, or "" when it isn't built in.
 pub use tile_chor::TILE_REV;
 
+/// The "no signal" stand-in for a tool this chor doesn't have. Always built
+/// in: it's what a missing tool looks like.
+static NIL_TOOL: &[(&str, &str)] = &[("main.lua", include_str!("nil_tool.lua"))];
+
 /// The scripts of a built-in app, keyed by the directory name it loads under.
 /// None for a tool that isn't built in (no `studio`, or the build couldn't
 /// fetch it).
@@ -56,6 +60,7 @@ pub fn scripts(directory: &str) -> Option<&'static [(&'static str, &'static str)
         crate::command::EDIT_OVERLAY => edit_chor::EDIT,
         crate::command::SOUND_OVERLAY => sound_chor::SOUND,
         crate::command::TILE_OVERLAY => tile_chor::TILE,
+        crate::command::NIL_OVERLAY => NIL_TOOL,
         _ => return None,
     };
     (!list.is_empty()).then_some(list)

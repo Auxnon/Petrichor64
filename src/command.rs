@@ -4780,14 +4780,19 @@ function app.doze() end",
         let pitcher = main_pitcher.clone();
         lua_lib!(
             "tool",
-            move |_, _, (name, asset): (String, Option<String>)| {
-                lua_err!(pitcher.send((bundle_id, MainCommmand::AppTool(name, asset))));
-                Ok(Value::Nil)
+            move |_, mc, (name, asset): (String, Option<String>)| {
+                let (tx, rx) = sync_channel::<Option<String>>(0);
+                lua_err!(pitcher.send((bundle_id, MainCommmand::AppTool(name, asset, tx))));
+                Ok(match rx.recv().ok().flatten() {
+                    Some(key) => lstr(mc, key),
+                    None => Value::Nil,
+                })
             },
-            "overlay only: hand over to another built-in tool (paint, model, edit, sound, tile), opened on an asset",
+            "overlay only: hand over to another tool by name (paint, model, edit, sound, tile, ...), opened on an asset; its name, or nil when there's no such tool",
             "
----@param name string \"paint\", \"model\", \"edit\", \"sound\" or \"tile\"
+---@param name string the tool: \"paint\", \"model\", \"edit\", \"sound\", \"tile\" or any other overlay's name
 ---@param asset string? the texture or model it should open on
+---@return string|nil name the tool that took over, or nil when none could
 function app.tool(name, asset) end",
             &mut app
         );
@@ -5173,6 +5178,8 @@ pub fn close_overlays(core: &mut Core) -> usize {
     if !ids.is_empty() {
         core.unhide_all();
     }
+    core.overlay_res = None;
+    core.nil_return = None;
     for id in &ids {
         core.release_view(*id);
         core.ent_manager.reset_by_bundle(*id);
@@ -5183,6 +5190,12 @@ pub fn close_overlays(core: &mut Core) -> usize {
 
 /// Close one overlay and drop what it drew.
 pub fn close_overlay(core: &mut Core, id: u8) -> bool {
+    let was_nil = core
+        .bundle_manager
+        .bundles
+        .get(&id)
+        .and_then(|b| b.get_directory())
+        == Some(NIL_OVERLAY);
     if !core.bundle_manager.close_overlay(id) {
         return false;
     }
@@ -5193,6 +5206,12 @@ pub fn close_overlay(core: &mut Core, id: u8) -> bool {
     }
     core.ent_manager.reset_by_bundle(id);
     core.world.destroy(id);
+    // the stand-in for a missing tool hands the screen back to what was up
+    if was_nil {
+        if let Some(back) = core.nil_return.take() {
+            core.wake_overlay(back);
+        }
+    }
     true
 }
 
@@ -5206,6 +5225,8 @@ pub const EDIT_OVERLAY: &str = "builtin:edit";
 pub const SOUND_OVERLAY: &str = "builtin:sound";
 /// Directory name of the built-in tile editor overlay (`src/builtin.rs`).
 pub const TILE_OVERLAY: &str = "builtin:tile";
+/// The "no signal" stand-in a missing tool opens (`open_nil_tool`).
+pub const NIL_OVERLAY: &str = "builtin:nil";
 
 /// Ctrl+P: open the paint overlay over the running app, or close it if it's
 /// up. Refused while the app has `attr{lock=true}` — locking out the engine's
@@ -5260,60 +5281,145 @@ pub fn toggle_tile_overlay(core: &mut Core) {
     );
 }
 
-/// The built-in tool a short name means: `app.tool`'s first argument.
-pub fn builtin_tool_dir(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "paint" | "image" => PAINT_OVERLAY,
-        "model" => MODEL_OVERLAY,
-        "edit" => EDIT_OVERLAY,
-        "sound" => SOUND_OVERLAY,
-        "tile" => TILE_OVERLAY,
-        _ => return None,
-    })
+/// The short name a tool goes by, from what it was loaded as or what it's
+/// asked for: `builtin:model`, `~/projects/model-chor`, `model-chor` and
+/// `model` are all `model`. `image` is `paint`, the image editor's old name.
+pub fn tool_key(name: &str) -> String {
+    let name = name.trim().trim_end_matches(['/', '\\']);
+    let name = name.strip_prefix("builtin:").unwrap_or(name);
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let base = base.strip_suffix(".game.png").unwrap_or(base);
+    let key = base.strip_suffix("-chor").unwrap_or(base).to_lowercase();
+    match key.as_str() {
+        "image" => "paint".to_string(),
+        _ => key,
+    }
 }
 
-/// `app.tool(name, asset)`: one tool handing over to another. The other is
-/// woken, or opened (putting the rest to sleep, the caller included), then
-/// told what to open with `wake('open', asset)`. A freshly opened tool hears
-/// it after its `main()`, so it must be ready to hold the asset until it has
-/// set itself up.
-pub fn open_tool(core: &mut Core, caller: u8, name: &str, asset: Option<String>) {
-    if !core.bundle_manager.is_overlay(caller) || core.global.locked {
+#[cfg(test)]
+mod tool_key_tests {
+    use super::tool_key;
+
+    #[test]
+    fn a_tool_is_found_by_any_of_its_names() {
+        for n in ["model", "Model", "model-chor", "builtin:model", "/home/u/projects/model-chor/", "x/model-chor.game.png"] {
+            assert_eq!(tool_key(n), "model", "{}", n);
+        }
+        assert_eq!(tool_key("image"), "paint");
+        assert_eq!(tool_key("image-chor"), "paint");
+        assert_eq!(tool_key("builtin:paint"), "paint");
+        assert_eq!(tool_key(""), "");
+    }
+}
+
+/// A tool that isn't in this chor: open the "no signal" stand-in in its
+/// place, naming it, over whichever tool was up (which sleeps, and wakes again
+/// when the stand-in is dismissed). The tool keys, the command strip and
+/// `app.tool` all end up here for a missing tool.
+pub fn open_nil_tool(core: &mut Core, key: &str) {
+    if core.global.locked || core.bundle_manager.edit_target().is_none() {
         return;
     }
-    let Some(dir) = builtin_tool_dir(name) else {
-        core.loggy.log(
-            LogType::LuaError,
-            &format!("app.tool: no tool called {:?} (paint, model, edit, sound, tile)", name),
-        );
-        return;
-    };
-    let id = match core.bundle_manager.find_by_directory(dir) {
+    let nil = core.bundle_manager.find_by_directory(NIL_OVERLAY);
+    let back = core
+        .bundle_manager
+        .overlays()
+        .into_iter()
+        .find(|&o| Some(o) != nil && !core.bundle_manager.is_asleep(o));
+    let id = match nil {
         Some(id) => {
             core.wake_overlay(id);
             id
         }
-        None => {
-            if crate::builtin::scripts(dir).is_none() {
+        None => match load_overlay(core, NIL_OVERLAY) {
+            Ok(id) => id,
+            Err(e) => {
                 core.loggy.log(
                     LogType::ConfigError,
-                    &format!("app.tool: {} isn't built into this chor", name),
+                    &format!("{} overlay failed: {}", NIL_OVERLAY, e),
                 );
                 return;
             }
-            for other in core.bundle_manager.overlays() {
-                core.doze_overlay(other, true);
+        },
+    };
+    for other in core.bundle_manager.overlays() {
+        if other != id {
+            core.doze_overlay(other, true);
+        }
+    }
+    if back.is_some() {
+        core.nil_return = back;
+    }
+    if let Some(b) = core.bundle_manager.bundles.get(&id) {
+        let _ = b
+            .lua
+            .call_named("wake".to_string(), vec!["missing".into(), key.into()]);
+    }
+}
+
+/// `app.tool(name, asset)`: one tool handing over to another. Nothing about
+/// which tools exist is fixed here: an overlay already loaded (built in or
+/// from disk, awake or asleep) is found by its name, and otherwise a built-in
+/// one is opened if this chor was built with it. The one found wakes (or
+/// opens), every other overlay goes to sleep, the caller included, and it is
+/// told what to open with `wake('open', asset)`; a freshly opened tool hears
+/// it after its `main()`. Its short name comes back. With no such tool, the
+/// "no signal" stand-in opens in its place (`open_nil_tool`) and None comes
+/// back; when it's dismissed the caller wakes again. A tool that fails to
+/// load, or a locked app, also gives None, with nothing changed.
+pub fn open_tool(core: &mut Core, caller: u8, name: &str, asset: Option<String>) -> Option<String> {
+    if !core.bundle_manager.is_overlay(caller) || core.global.locked {
+        return None;
+    }
+    let key = tool_key(name);
+    if key.is_empty() {
+        return None;
+    }
+    let loaded = core.bundle_manager.overlays().into_iter().find(|&id| {
+        id != caller
+            && core
+                .bundle_manager
+                .bundles
+                .get(&id)
+                .and_then(|b| b.get_directory())
+                .is_some_and(|d| tool_key(d) == key)
+    });
+    let id = match loaded {
+        Some(id) => {
+            if core.bundle_manager.is_asleep(id) {
+                core.wake_overlay(id);
+            } else {
+                for other in core.bundle_manager.overlays() {
+                    if other != id {
+                        core.doze_overlay(other, true);
+                    }
+                }
             }
-            match load_overlay(core, dir) {
+            id
+        }
+        None => {
+            let dir = format!("builtin:{}", key);
+            if dir == NIL_OVERLAY || crate::builtin::scripts(&dir).is_none() {
+                open_nil_tool(core, &key);
+                return None;
+            }
+            let id = match load_overlay(core, &dir) {
                 Ok(id) => id,
                 Err(e) => {
                     core.loggy.log(
                         LogType::ConfigError,
                         &format!("{} overlay failed: {}", dir, e),
                     );
-                    return;
+                    return None;
+                }
+            };
+            // one tool at a time: their panes would cut through each other
+            for other in core.bundle_manager.overlays() {
+                if other != id {
+                    core.doze_overlay(other, true);
                 }
             }
+            id
         }
     };
     if let Some(asset) = asset {
@@ -5323,6 +5429,7 @@ pub fn open_tool(core: &mut Core, caller: u8, name: &str, asset: Option<String>)
                 .call_named("wake".to_string(), vec!["open".into(), asset.into()]);
         }
     }
+    Some(key)
 }
 
 fn toggle_builtin_overlay(core: &mut Core, dir: &str, missing: &str) {
@@ -5348,6 +5455,7 @@ fn toggle_builtin_overlay(core: &mut Core, dir: &str, missing: &str) {
     }
     if crate::builtin::scripts(dir).is_none() {
         core.loggy.log(LogType::ConfigError, missing);
+        open_nil_tool(core, &tool_key(dir));
         return;
     }
     // One tool at a time: their panes are all in front of the same camera and
@@ -6258,8 +6366,9 @@ pub enum MainCommmand {
     /// `app.doze()`: an overlay putting itself to sleep.
     AppDoze,
     /// `app.tool(name, asset)`: an overlay handing over to another built-in
-    /// tool, which wakes (or opens) and hears `wake('open', asset)`.
-    AppTool(String, Option<String>),
+    /// tool, which wakes (or opens) and hears `wake('open', asset)`. The
+    /// reply is its name, or None when there's no such tool.
+    AppTool(String, Option<String>, SyncSender<Option<String>>),
     /// An overlay's `doze()` hook has run: true when it may sleep now.
     DozeAnswer(bool),
     /// `app.source(texture)`: the app's image file a texture can be saved to

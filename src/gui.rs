@@ -194,6 +194,19 @@ impl ScreenLayer {
                                             &self.texture.texture,
                                             frame,
                                         );
+                                    } else if self.reupload {
+                                        // a bundle that has never drawn its gui
+                                        // (a 3D-only tool): show nothing, not the
+                                        // last owner's frame
+                                        let blank = RgbaImage::new(
+                                            self.texture.texture.width(),
+                                            self.texture.texture.height(),
+                                        );
+                                        crate::texture::write_tex(
+                                            queue,
+                                            &self.texture.texture,
+                                            &blank,
+                                        );
                                     }
                                     Ok(())
                                 })
@@ -787,7 +800,11 @@ impl Gui {
             if layer.bundle_target != target {
                 layer.bundle_target = target;
                 // Force an upload: either new content to show, or a clear to do.
+                // The new owner's frame may have been uploaded before (it was
+                // on this layer, slept, and is back) and so isn't new: send it
+                // again, or the last owner's frame stays up.
                 layer.dirty = true;
+                layer.reupload = true;
             }
         }
         if let Some(app) = pick(0) {
