@@ -118,6 +118,21 @@ web-serve game: synth-wasm
 web-build: synth-wasm
     trunk build --release
 
+# Release player build into web/dist-player: the web build without `studio`
+# (no tools, strip or gear), for pages that only play. Its page is made from
+# web/index.html with `studio` taken out, so the two can't drift.
+web-player-build: synth-wasm
+    sed 's/,studio,/,/' web/index.html > web/player.html
+    trunk build web/player.html --release --dist web/dist-player
+    rm web/player.html
+
+# Both web builds, for a site: the studio under <out>/studio and the player
+# under <out>/player (e.g. site-delta's petrichor-dist/engine).
+web-site out: web-build web-player-build
+    mkdir -p {{out}}/studio {{out}}/player
+    cp -r web/dist/. {{out}}/studio/
+    cp -r web/dist-player/. {{out}}/player/
+
 # SharedArrayBuffer build. REQUIRES cross-origin isolation: the page must be
 # served with COOP `same-origin` + COEP `require-corp` headers, or
 # SharedArrayBuffer is unavailable and it fails at runtime. `trunk serve` does

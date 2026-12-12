@@ -566,6 +566,18 @@ async fn load(ctx: web_sys::AudioContext, stage: Rc<RefCell<Stage>>) {
     }
 }
 
+/// One of the engine's own files, beside the engine: in the folder the page
+/// named as `globalThis.__petrichor64_base` (the `<petrichor-64>` element sets
+/// it from its `module` URL, so the engine can live under any path), else
+/// relative to the page as before.
+fn engine_file(name: &str) -> String {
+    let base = js_sys::Reflect::get(&js_sys::global(), &"__petrichor64_base".into())
+        .ok()
+        .and_then(|v| v.as_string())
+        .unwrap_or_default();
+    format!("{}{}", base, name)
+}
+
 /// `AudioWorkletGlobalScope` has no `fetch`, so the worklet cannot load its own
 /// wasm — the main thread fetches the bytes here and hands them over the port, and
 /// the worklet compiles them itself (see `Stage::Loaded` for why not a module).
@@ -574,10 +586,10 @@ async fn load(ctx: web_sys::AudioContext, stage: Rc<RefCell<Stage>>) {
 /// means a retry is still possible instead of the bytes being gone.
 async fn try_load(ctx: &web_sys::AudioContext) -> Result<JsValue, JsValue> {
     let worklet = ctx.audio_worklet()?;
-    JsFuture::from(worklet.add_module(WORKLET_JS)?).await?;
+    JsFuture::from(worklet.add_module(&engine_file(WORKLET_JS))?).await?;
 
     let window = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?;
-    let resp = JsFuture::from(window.fetch_with_str(SYNTH_WASM)).await?;
+    let resp = JsFuture::from(window.fetch_with_str(&engine_file(SYNTH_WASM))).await?;
     let resp: web_sys::Response = resp.dyn_into()?;
     JsFuture::from(resp.array_buffer()?).await
 }

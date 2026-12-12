@@ -11,7 +11,10 @@
 //           trunk emits into web/dist).
 //   cart    URL of the .game.png to run (default `/game.game.png`, else the
 //           engine's embedded default cart).
-//   worker  URL of the VM worker script (default `/worker.js`).
+//   worker  URL of the VM worker script (default: `worker.js` beside the
+//           module).
+//   The engine's other files (the synth worklet and wasm) are loaded from
+//   the module's folder, so the whole build can live under any path.
 //   policy  what the cart may reach: `open` (default), `sandbox`, or a JSON
 //           object of host::Policy fields over `open`, e.g.
 //           '{"network":false,"files":null}' (src/host.rs).
@@ -27,6 +30,13 @@
 //                 engine is up, like posts. A cart with no such global ignores it.
 //   "call"        CustomEvent per cart `host.call(name, ...)`; `detail` is
 //                 `{ name, args }`.
+//   el.command(line)  run a console line as if typed (`reload`, ...), so the
+//                 page drives the engine with the commands it already has.
+//                 Kept until the engine is up. Ignored under a policy with no
+//                 console. On the web `reload` fetches the cart again.
+//   "new"         CustomEvent when `new <name>` is run: the web has no folder
+//                 to make, so the page makes the app (`detail` is the name,
+//                 maybe empty) and opens it.
 //   "title"       CustomEvent when the cart asks for a window title (`detail`);
 //                 the element leaves document.title alone.
 //   "petrichor-gpu-lost" / "petrichor-gpu-restored"  plain Events (also on window).
@@ -52,6 +62,7 @@ class Petrichor64Element extends HTMLElement {
     this.engine = null;
     this._pending = [];
     this._pendingCalls = [];
+    this._pendingCommands = [];
     this.ready = new Promise((resolve, reject) => {
       this._resolve = resolve;
       this._reject = reject;
@@ -71,6 +82,9 @@ class Petrichor64Element extends HTMLElement {
 
   async _boot(moduleUrl) {
     const url = new URL(moduleUrl, document.baseURI);
+    // The engine's other files (the synth worklet and its wasm) sit beside
+    // the module, wherever the page serves it from.
+    globalThis.__petrichor64_base = new URL(".", url).href;
     url.searchParams.set("i", String(++copies));
     const mod = await import(url.href);
     await (mod.default ?? mod.init)();
@@ -79,11 +93,14 @@ class Petrichor64Element extends HTMLElement {
       const v = this.getAttribute(k);
       if (v !== null && v !== "") opts[k] = v;
     }
+    if (!opts.worker) opts.worker = new URL("worker.js", url).href;
     this.engine = mod.start(this, opts);
     for (const m of this._pending) this.engine.post(m);
     this._pending.length = 0;
     for (const c of this._pendingCalls) this.engine.call(...c);
     this._pendingCalls.length = 0;
+    for (const c of this._pendingCommands) this.engine.command(c);
+    this._pendingCommands.length = 0;
     this._resolve(this.engine);
   }
 
@@ -91,6 +108,12 @@ class Petrichor64Element extends HTMLElement {
     msg = String(msg);
     if (this.engine) this.engine.post(msg);
     else this._pending.push(msg);
+  }
+
+  command(line) {
+    line = String(line);
+    if (this.engine) this.engine.command(line);
+    else if (this._pendingCommands.length < 64) this._pendingCommands.push(line);
   }
 
   call(name, ...args) {

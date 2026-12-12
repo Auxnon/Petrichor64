@@ -206,6 +206,22 @@ overlay's `attr{resolution}` goes to `Core::overlay_res`, not the app's
 `crt_resolution`, and `Core::render_resolution` uses it only while that
 overlay is awake (the render loop and the post pass's uniform both read it).
 
+## Commands mean what they can on the web
+
+Don't add web-only commands: give an existing one its web meaning.
+`new <name>` on wasm is `Request::New` (the element fires a `new` event; the
+site makes a project). `reload` (console, Ctrl+R, a page's `command`) sets
+`Core::web_reload`, and the web `App` fetches the cart again and sends the
+worker a second `Init`, which rebuilds its VM. `run_con_sys_single` answers
+`reload` and the web's `new` before it looks for a bundle: on the web there is
+none on main (the VM is in the worker), and the lookup panicked. A page runs
+a console line with the element's `command(line)` (`Engine::command`). The
+engine's files load beside its module wherever it's served
+(`__petrichor64_base`, the worker's relative import), so a site can put the
+studio and player builds under any path (`just web-site <dir>`). `chor new
+<dir>` is `new` from the command line, which the site uses as its template.
+See PLAN.md, "The web studio".
+
 ## The gear and command strip (`src/strip.rs`, `src/droid.rs`)
 
 Studio builds draw a gear in the bottom right corner of the system gui layer

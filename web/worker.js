@@ -10,7 +10,9 @@
 // fixed path. The web build compiles the lib (see web/index.html), which trunk
 // names after the package, hence the capital P.
 // It's an ES-module worker: spawn with { type: "module" }.
-import init, { worker_init, worker_receive } from "/Petrichor64.js";
+// Relative to this script, so the engine can be served from any folder (a
+// site's /engine/studio/), not only from the root.
+import init, { worker_init, worker_receive } from "./Petrichor64.js";
 
 let ready = false;
 const queue = [];

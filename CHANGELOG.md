@@ -1,5 +1,9 @@
 ## UNRELEASED
 
+- **The web build runs under any path, and a page drives it with the engine's own commands.** `<petrichor-64>` loads the worker, synth worklet and synth wasm from beside its module, so a site can serve the engine from `/engine/studio/`. `el.command(line)` runs a console line as if typed. `reload` on the web fetches the cart again and rebuilds the VM (it read a folder that isn't there). `new <name>` on the web fires a `new` event for the page to make the app, as petrichor64.app's `/new` does
+- Typing a built-in console command on the web no longer panics ("No bundles loaded!")
+- `chor new <dir>`: the console's `new` from the command line
+- `just web-player-build`: the web build without the tools (about 7% smaller), for pages that only play; `just web-site <dir>` puts both builds in a site
 - A touchpad tap clicks: its press and release often land inside one tick, and the button was only ever seen up. A press now shows as down for at least the tick that reads it (`Global::take_buttons`)
 - **An open tool lives through the app's reload untouched.** Reloading the app (a save that changes top-level code, Ctrl+R) used to drop every model and repack every texture, the tools' included, and reset the camera, so the source editor's pane flashed while it rebuilt. Models now belong to the bundle that made them and only the reloaded one's go; tools' textures pack in their own region of the atlas that an app's repack leaves alone; a tool driving the view keeps its camera
 - `--features kitchensink` builds again (the embedded web build broke on the overlay resolution)

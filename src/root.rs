@@ -122,6 +122,9 @@ pub struct Core {
     /// The tool that was up when the "no signal" stand-in opened over it
     /// (`open_nil_tool`): woken again when the stand-in closes.
     pub nil_return: Option<u8>,
+    /// `reload` on the web, where there's no folder to read the cart from
+    /// again: the web host fetches it again and rebuilds the VM from it.
+    pub web_reload: bool,
     /// The gear and command strip (strip.rs).
     pub strip: crate::strip::State,
 }
@@ -352,6 +355,7 @@ impl<'core> Core {
             leave_free: false,
             overlay_res: None,
             nil_return: None,
+            web_reload: false,
             strip: Default::default(),
             loggy,
             gfx,
@@ -462,6 +466,7 @@ impl<'core> Core {
             leave_free: false,
             overlay_res: None,
             nil_return: None,
+            web_reload: false,
             strip: Default::default(),
             loggy,
             completed_bundles: FxHashMap::default(),

@@ -375,6 +375,10 @@ pub enum Request {
         slot: String,
         data: Option<Vec<u8>>,
     },
+    /// `new <name>` where apps don't live in folders the engine can make (the
+    /// web): the host makes one however it keeps apps, and opens it. `name`
+    /// may be empty.
+    New(String),
 }
 
 /// Which pointer button, as `mus()` numbers them.

@@ -890,6 +890,56 @@ chor serves it with `Content-Encoding: gzip`; ~3MB), or a `web/dist` on disk.
   wasm32 target on the installing machine (or `CHOR_WEB_DIST`). A prebuilt
   bundle shipped per release would remove that.
 
+## The web studio (petrichor64.app /new, /edit, /play)
+
+The site (`~/projects/site-delta`, `src/projects.rs`) keeps each web app as
+a folder it names by a random number, made from `chor new` output, and
+serves it to the engine as a zip cart. The engine's own commands work there
+with their web meaning: `new <name>` is `Request::New` (a `new` event on the
+`<petrichor-64>` element, which the page answers by making a project), and
+`reload` fetches the cart again and rebuilds the worker's VM
+(`Core::web_reload`). The page drives the engine with `Engine::command(line)`,
+a console line as if typed. `/play` runs the player build (`just
+web-player-build`: no `studio`) under the sandbox policy.
+
+For now the page has its own small editor (file list, textarea, uploads),
+because the tools can't run on the web yet.
+
+### TODO: the tools on the web
+
+edit-chor, image-chor, model-chor and tile-chor need, in order:
+
+1. **One VM worker per bundle.** The web host runs only the cart's worker
+   (bundle 0) and builds it unprivileged (`worker.rs`, "overlays are a
+   native-only tool for now"). Overlays need their own workers, marked
+   privileged when the engine loads them from `builtin`, with `VmToHost`
+   routed by bundle id (entities, gui layers, sleep and wake, input owner).
+2. **Answers for the `app.*` calls.** The tools call them as plain functions
+   (`app.read`, `app.files`, `app.swap`, `app.tool`, `app.ents`, `app.mesh`,
+   ...), and on native each waits on a `sync_channel` reply. A worker can't
+   wait on a `postMessage`. Two ways:
+   - wasm-ultra (SharedArrayBuffer + `Atomics.wait`): the worker blocks on a
+     reply slot main fills, so the natives stay synchronous and the tools
+     don't change. Needs COOP/COEP on /edit (the site can send them; /play
+     can stay a plain build).
+   - Mirror what's read (files, entities) into each tool's worker, like
+     `texture::Mirror`, and make writes fire-and-forget. More protocol, and
+     calls like `app.tool` or `app.swap` that need main's answer still need
+     a reply path.
+   The first is less code and keeps native and web the same: start there.
+3. **A file layer behind `overlay_files` / `cart_files_dir`.** On the web,
+   the cart's files held in memory on main (from the zip), reads served from
+   there, and each write a `Request::Write { path, bytes }` (and `Remove`) the
+   host persists: the site PUTs it to `/api/edit/<id>/file/<path>`. Native
+   keeps writing the folder. Then `reload` on the web reloads from that
+   memory instead of fetching again.
+4. **`app.swap`** (edit-chor's save) on the web: the swap runs in the cart's
+   worker (`LuaTalk::Swap` → a `HostToVm` message) after the file layer
+   writes the file.
+
+Once those are in, the page's editor can go: /edit is the engine and the
+tools, the same as desktop.
+
 ## `chor -t` and the embedded TUI build
 
 `kitchensink` (`tui-embed`) builds the terminal backend as a second release

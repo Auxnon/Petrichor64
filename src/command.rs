@@ -163,6 +163,27 @@ fn run_con_sys_single(
         }
     }
     let bundle_id = core.bundle_manager.console_bundle_target;
+    // What runs without a bundle on this thread. On the web there never is
+    // one (the app's VM lives in the worker), so these are all it can do.
+    match s.trim().split(' ').next() {
+        Some("reload") => {
+            reload(core, bundle_id);
+            return Ok(true);
+        }
+        // No folder to make on the web: the host keeps apps (the site makes
+        // a project and opens it), so the same command asks it to.
+        #[cfg(target_arch = "wasm32")]
+        Some("new") => {
+            let name = s.trim().split(' ').nth(1).unwrap_or("").to_string();
+            core.requests.push(crate::host::Request::New(name));
+            return Ok(true);
+        }
+        _ => {}
+    }
+    if !core.bundle_manager.has_bundles() {
+        // not a system command here: the caller says there's nothing to run it
+        return Ok(false);
+    }
     let main_bundle = core.bundle_manager.get_main_bundle();
     println!(" ({s})");
     if s.is_empty() {
@@ -322,7 +343,6 @@ fn run_con_sys_single(
             hard_reset(core);
             drain_after_hard_reset(catcher);
         }
-        "reload" => reload(core, bundle_id),
         #[cfg(feature = "headed")]
         "atlas" => {
             core.tex_manager.save_atlas(&mut core.loggy);
@@ -6000,6 +6020,14 @@ async fn async_load_app(
 
 /** reset and load previously loaded game, OR reload the binary binded game if compiled with it*/
 pub fn reload(core: &mut Core, bundle_id: u8) {
+    // The web has no folder to read the cart from again: its host fetches the
+    // cart again and rebuilds the VM from it (`App::about_to_wait`).
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = bundle_id;
+        core.web_reload = true;
+        return;
+    }
     // The VM is about to run the files as they are on disk again, so what
     // `app.swap` remembered it running is no longer true.
     core.live_src.retain(|k, _| k.0 != bundle_id);

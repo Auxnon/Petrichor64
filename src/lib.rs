@@ -515,6 +515,18 @@ impl App {
                 }
                 // `chor` saves to a folder (`SaveTo::Engine`), so never asks.
                 Request::Stow { .. } => {}
+                // `new` on the web: a `new` event on the element, `detail` the
+                // name, for its page to make the app; with no element, the
+                // site's own /new page.
+                Request::New(_name) => {
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(root) = self.web.root.as_ref() {
+                        dispatch_detail(root, "new", &_name);
+                    } else if let Some(win) = web_sys::window() {
+                        let q = js_sys::encode_uri_component(&_name);
+                        let _ = win.location().assign(&format!("/new?name={}", q));
+                    }
+                }
                 Request::Open => {
                     #[cfg(target_os = "android")]
                     crate::droid::pick();
@@ -821,8 +833,7 @@ impl ApplicationHandler for App {
             let pending_bundle = self.pending_bundle.clone();
             let cart = self.web.cart.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                const EMBEDDED: &[u8] = include_bytes!("../web/default.game.png");
-                if let Some(bundle) = load_wasm_bundle(EMBEDDED, cart.as_deref()).await {
+                if let Some(bundle) = load_wasm_bundle(WEB_DEFAULT_CART, cart.as_deref()).await {
                     *pending_bundle.borrow_mut() = Some(bundle);
                 }
             });
@@ -1216,6 +1227,38 @@ impl ApplicationHandler for App {
                         }
                     }
                 }
+            }
+
+            // Console lines from the page (`Engine::command`), as if typed.
+            let lines: Vec<String> = self.web.commands.borrow_mut().drain(..).collect();
+            if let Some(i) = self.inst.as_mut() {
+                for line in lines {
+                    crate::core_console_command(&mut i.core, &line, Some(&i.catcher));
+                }
+            }
+            // `reload` (Ctrl+R, the console, a page's `command('reload')`):
+            // there's no folder here to read again, so the cart is fetched
+            // again and the worker's VM rebuilt from it (a second Init
+            // replaces it, and the worker keeps its sound lane).
+            if self.inst.as_ref().is_some_and(|i| i.core.web_reload) {
+                if let Some(core) = self.inst.as_mut().map(|i| &mut i.core) {
+                    core.web_reload = false;
+                    core.tex_manager.reset();
+                    core.model_manager.reset();
+                    core.ent_manager.reset();
+                    core.world.destroy(0);
+                    core.global.clean();
+                }
+                self.worker_inited = false;
+                self.skeletons_sent = 0;
+                *self.pending_bundle.borrow_mut() = None;
+                let pending_bundle = self.pending_bundle.clone();
+                let cart = self.web.cart.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Some(bundle) = load_wasm_bundle(WEB_DEFAULT_CART, cart.as_deref()).await {
+                        *pending_bundle.borrow_mut() = Some(bundle);
+                    }
+                });
             }
 
             let mut drained: Vec<crate::worker_protocol::VmToHost> = Vec::new();
@@ -1863,6 +1906,10 @@ async fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
     Some(js_sys::Uint8Array::new(&buf).to_vec())
 }
 
+/// The cart a web engine runs when it's given none, or its own won't load.
+#[cfg(target_arch = "wasm32")]
+const WEB_DEFAULT_CART: &[u8] = include_bytes!("../web/default.game.png");
+
 /// Load the web game bundle: prefer a deployed `/game.game.png` (fetched over
 /// HTTP — swap games without a rebuild), else the embedded default baked in at
 /// build time. Unzips the `.game.png` in memory (same as the native packed path)
@@ -2003,6 +2050,8 @@ struct WebHost {
     inbox: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     /// host -> cart calls from `Engine::call`, the same way.
     calls: std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<crate::host::Call>>>,
+    /// Console lines from `Engine::command`, run as if typed.
+    commands: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
 }
 
 #[cfg(all(feature = "headed", target_arch = "wasm32"))]
@@ -2016,6 +2065,7 @@ impl Default for WebHost {
             policy: crate::host::Policy::open(),
             inbox: Default::default(),
             calls: Default::default(),
+            commands: Default::default(),
         }
     }
 }
@@ -2042,6 +2092,7 @@ fn start_web(host: WebHost) -> Result<(), wasm_bindgen::JsValue> {
 pub struct Engine {
     inbox: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     calls: std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<crate::host::Call>>>,
+    commands: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
 }
 
 #[cfg(all(feature = "headed", target_arch = "wasm32"))]
@@ -2049,6 +2100,17 @@ pub struct Engine {
 impl Engine {
     /// host -> cart: a message for the cart's `host.recv()` (`Instance::post`).
     /// The cart's `host.send`s come back as `message` events on the root.
+    /// host -> engine: a console line, run as if typed into the console
+    /// (`reload`, `new name`, ...), so a page drives the engine with the
+    /// commands it already has. Nothing runs under a policy with no console.
+    pub fn command(&self, line: String) {
+        let mut q = self.commands.borrow_mut();
+        q.push(line);
+        if q.len() > 64 {
+            q.remove(0);
+        }
+    }
+
     pub fn post(&self, msg: String) {
         let mut q = self.inbox.borrow_mut();
         q.push(msg);
@@ -2151,6 +2213,7 @@ pub fn start_on(
     let engine = Engine {
         inbox: host.inbox.clone(),
         calls: host.calls.clone(),
+        commands: host.commands.clone(),
     };
     start_web(host)?;
     Ok(engine)

@@ -35,6 +35,8 @@ atlas.png
 
 # trunk/wasm web build output
 web/dist/
+web/dist-player/
+web/player.html
 
 # generated game bundles (regenerate with: chor pack <dir>)
 /*.game.png

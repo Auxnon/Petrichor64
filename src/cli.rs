@@ -6,6 +6,9 @@
 //!    anywhere under one) it goes in its `scripts/`, replacing the one there
 //!    once you agree after seeing both codex versions; elsewhere it's written
 //!    into `dir` (default `.`). `-` prints it instead.
+//!  - `chor new <dir>`: the console's `new`, without a window: a new app in
+//!    `dir` (relative to here), codex and all. A site that keeps apps for the
+//!    web starts each from one made this way.
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::io::{BufRead, IsTerminal, Write};
@@ -37,6 +40,13 @@ pub fn run_tool_cli() -> bool {
         }
         if !crate::builtin::TILE_REV.is_empty() {
             println!("tile-chor {}", crate::builtin::TILE_REV);
+        }
+        return true;
+    }
+    if args.first().map(|a| a.as_str()) == Some("new") {
+        if let Err(e) = new_app(&args[1..]) {
+            eprintln!("chor new: {}", e);
+            std::process::exit(1);
         }
         return true;
     }
@@ -72,6 +82,7 @@ fn help() -> String {
     {
         s += "  chor [game]                  play a game folder or .game.png in the terminal\n";
     }
+    s += "  chor new <dir>               make a new app in dir, as the console's new does\n";
     s += "  chor ignore [dir|-] [-y]     write ignore.lua, the LSP's view of the engine's\n\
           \x20                              commands; in a game it replaces scripts/ignore.lua\n\
           \x20                              after asking (-y: don't ask); - prints it\n";
@@ -86,6 +97,25 @@ fn codex_name() -> String {
         .trim_start_matches('-')
         .trim()
         .to_string()
+}
+
+/// `chor new <dir>`: what the console's `new` makes, codex included.
+fn new_app(args: &[String]) -> Result<(), String> {
+    let [dir] = args else {
+        return Err("usage: chor new <dir>".into());
+    };
+    let path = std::env::current_dir().map_err(|e| e.to_string())?.join(dir);
+    if path.read_dir().is_ok_and(|mut d| d.next().is_some()) {
+        return Err(format!("{} already has files in it", path.display()));
+    }
+    let quiet = Quiet::stdout();
+    let docs = crate::command::command_docs();
+    drop(quiet);
+    let docs = docs.map_err(|e| e.to_string())?;
+    let mut loggy = crate::log::Loggy::new();
+    crate::asset::make_directory(&path.to_string_lossy(), Some(&docs), &mut loggy);
+    println!("made a new app in {}", path.display());
+    Ok(())
 }
 
 fn ignore(args: &[String]) -> Result<(), String> {
