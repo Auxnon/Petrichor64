@@ -5366,7 +5366,8 @@ pub fn open_nil_tool(core: &mut Core, key: &str) {
 /// from disk, awake or asleep) is found by its name, and otherwise a built-in
 /// one is opened if this chor was built with it. The one found wakes (or
 /// opens), every other overlay goes to sleep, the caller included, and it is
-/// told what to open with `wake('open', asset)`; a freshly opened tool hears
+/// told what to open with `wake('open', asset, from)`, `from` being the
+/// caller's name to hand back to; a freshly opened tool hears
 /// it after its `main()`. Its short name comes back. With no such tool, the
 /// "no signal" stand-in opens in its place (`open_nil_tool`) and None comes
 /// back; when it's dismissed the caller wakes again. A tool that fails to
@@ -5427,10 +5428,19 @@ pub fn open_tool(core: &mut Core, caller: u8, name: &str, asset: Option<String>)
         }
     };
     if let Some(asset) = asset {
+        // who asked, so the tool can hand back (`app.tool(from)`)
+        let from = core
+            .bundle_manager
+            .bundles
+            .get(&caller)
+            .and_then(|b| b.get_directory())
+            .map(tool_key)
+            .unwrap_or_default();
         if let Some(b) = core.bundle_manager.bundles.get(&id) {
-            let _ = b
-                .lua
-                .call_named("wake".to_string(), vec!["open".into(), asset.into()]);
+            let _ = b.lua.call_named(
+                "wake".to_string(),
+                vec!["open".into(), asset.into(), from.into()],
+            );
         }
     }
     Some(key)

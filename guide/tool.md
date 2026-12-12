@@ -28,7 +28,9 @@ tool failed to load or the app has `attr{lock=true}`. A tool asleep is woken as 
 caller comes back with its own key.
 
 With `asset`, the other tool is told what to open: its `wake` hook is called
-with `'open'` and the name. A freshly opened tool hears it right after its
+with `'open'`, the name, and the caller's own name (`"edit"`), so it can hand
+back with `app.tool(from)`. What `asset` means is up to the tool: a texture
+for `"paint"`, a model for `"model"`, `"file:line"` for `"edit"`. A freshly opened tool hears it right after its
 `main()`, usually before it has a camera or its panes, so it should keep the
 name and act on it once it is ready.
 
@@ -39,11 +41,16 @@ if app.tool("paint", "grass") == nil then
 end
 
 -- in the image editor
-function wake(why, asset)
+function wake(why, asset, from)
 	if why == "open" then
 		pending = asset
+		back_to = from
 	end
 end
+
+-- back to the code: the caller as it was left, or the line that made an
+-- entity (app.ents gives its file and line)
+app.tool("edit", "main.lua:16")
 ```
 
 Only exists inside an overlay.
