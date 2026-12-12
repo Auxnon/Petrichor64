@@ -10,7 +10,7 @@ use glam::{vec4, UVec2, UVec4, Vec4};
 use image::{ImageBuffer, RgbaImage};
 use imageproc::drawing::draw_filled_rect;
 use itertools::Itertools;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 #[cfg(feature = "headed")]
 use wgpu::{Queue, Sampler, Texture, TextureView};
 
@@ -87,6 +87,14 @@ pub struct TexManager {
     pub atlas: RgbaImage,
     /** Last position of a locatated section for a texture, x y, the last   */
     pub atlas_pos: UVec4,
+    /// The overlays' shelves, packed up from the bottom of the atlas: x is
+    /// the next free column, y the current shelf's floor, w its height.
+    /// Kept apart from the app's (`atlas_pos`, packed down from the top) so
+    /// an app's reload repacks its own textures and never moves an
+    /// overlay's, whose meshes have their places baked in.
+    pub overlay_pos: UVec4,
+    /// Bundles whose textures go in the overlay region (`set_overlay`).
+    pub overlays: FxHashSet<u8>,
     /** Current dimensions of the atlas image, likely stays the same in most cases */
     pub atlas_dim: UVec2,
     /** Our wonderful string to uv coordinate map, give us a texture name and we'll give you a position on the atlas of that texture! */
@@ -166,6 +174,8 @@ impl TexManager {
         let mut t = TexManager {
             atlas: ImageBuffer::new(MAX_WIDTH, MAX_HEIGHT),
             atlas_pos: UVec4::new(0, 0, 0, 0),
+            overlay_pos: UVec4::new(0, MAX_HEIGHT, 0, 0),
+            overlays: FxHashSet::default(),
             atlas_dim: UVec2::new(MAX_WIDTH, MAX_HEIGHT),
             dictionary: HashMap::new(),
             animations: HashMap::default(),
@@ -189,6 +199,8 @@ impl TexManager {
         self.atlas_pos.y = 0;
         self.atlas_pos.z = 0;
         self.atlas_pos.w = 0;
+        self.overlay_pos = UVec4::new(0, self.atlas_dim.y, 0, 0);
+        self.overlays.clear();
         self.dictionary.clear();
 
         // The fallback takes the first slot, before any app texture is packed, so it
@@ -319,40 +331,52 @@ impl TexManager {
     }
 
     /**locate a position in the  master texture atlas, return a v4 of the tex coord x y offset and the scaleX scaleY to multiply the uv by to get the intended texture */
+    /// Pack an image into the app's region of the atlas.
     pub fn locate(&mut self, source: RgbaImage) -> Vec4 {
+        self.locate_in(source, false)
+    }
+
+    /// Pack an image on a shelf: the app's run down from the top, the
+    /// overlays' (`low`) up from the bottom, and neither crosses the other.
+    pub fn locate_in(&mut self, source: RgbaImage, low: bool) -> Vec4 {
         let w = source.width();
         let h = source.height();
         // the slot holds the texture and its gutter all round
         let sw = w + GUTTER * 2;
         let sh = h + GUTTER * 2;
+        let adim = self.atlas_dim;
         assert!(
-            sw < self.atlas.width() && sh < self.atlas.height(),
+            sw <= adim.x && sh <= adim.y,
             "Texture atlas isnt big enough for this image :("
         );
-        let mut found = false;
-        let mut cpos = self.atlas_pos.clone();
-        let adim = self.atlas_dim;
-
-        if self.atlas_pos.x + sw <= adim.x && self.atlas_pos.y + sh <= adim.y {
-            found = true;
-            self.atlas_pos.x += sw;
-        } else {
-            if self.atlas_pos.x + sw > adim.x {
-                self.atlas_pos.x = sw;
-                self.atlas_pos.y += self.atlas_pos.w;
-                cpos.x = 0;
-                cpos.y = self.atlas_pos.y;
-                found = true;
-            } else if self.atlas_pos.y + sh < adim.y {
-                panic!("Texture atlas couldnt find an empty spot?");
+        // the app's region ends where the overlays' highest shelf starts
+        let ceiling = self.overlay_pos.y - self.overlay_pos.w;
+        let floor = self.atlas_pos.y + self.atlas_pos.w;
+        let cpos = if !low {
+            let p = &mut self.atlas_pos;
+            if p.x + sw > adim.x {
+                p.y += p.w;
+                p.x = 0;
+                p.w = 0;
             }
-        }
-        if found && self.atlas_pos.w < sh {
-            self.atlas_pos.w = sh;
-        }
-
-        assert!(found, "Texture atlas couldnt find an empty spot?");
-        // lg!("found position ({},{}) and ({},{}) ", cpos.x, cpos.y, w, h);
+            assert!(p.y + sh <= ceiling, "Texture atlas is full");
+            let at = UVec2::new(p.x, p.y);
+            p.x += sw;
+            p.w = p.w.max(sh);
+            at
+        } else {
+            let p = &mut self.overlay_pos;
+            if p.x + sw > adim.x {
+                p.y -= p.w;
+                p.x = 0;
+                p.w = 0;
+            }
+            assert!(p.y >= floor + sh, "Texture atlas is full");
+            let at = UVec2::new(p.x, p.y - sh);
+            p.x += sw;
+            p.w = p.w.max(sh);
+            at
+        };
         let x = cpos.x + GUTTER;
         let y = cpos.y + GUTTER;
         stich(&mut self.atlas, source, x, y);
@@ -393,7 +417,7 @@ impl TexManager {
                 let tile =
                     image::imageops::crop_imm(img, x * tile_dim, y * tile_dim, tile_dim, tile_dim)
                         .to_image();
-                let p = self.locate(tile);
+                let p = self.locate_in(tile, self.overlays.contains(&bundle_id));
                 let key = format!("{}{}", name, n);
                 // println!("🟠made texture {} at {}", key, p);
                 // Key to our texture
@@ -461,7 +485,7 @@ impl TexManager {
         let pos = if is_tile > 0 {
             self.tile_locate(world, bundle_id, &name, &img, tile_dim, rename)
         } else {
-            self.locate(img)
+            self.locate_in(img, self.overlays.contains(&bundle_id))
         };
         // TODO
         match self.bundle_lookup.get_mut(&bundle_id) {
@@ -664,6 +688,28 @@ impl TexManager {
     pub fn remove_bundle_content(&mut self, bundle_id: u8) {
         self.bundle_lookup.remove(&bundle_id);
         self.sources.retain(|_, s| s.bundle != bundle_id);
+    }
+
+    /// Bundle `id` is an overlay: its textures pack in the overlay region,
+    /// which an app's `rebuild_atlas` leaves where it is.
+    pub fn set_overlay(&mut self, id: u8) {
+        self.overlays.insert(id);
+    }
+
+    /// An overlay closed: its names go, and once no overlay is left the
+    /// region is empty again. While others are open its slots stay taken,
+    /// since packing the rest down would move theirs.
+    pub fn drop_overlay(&mut self, id: u8) {
+        if let Some(names) = self.bundle_lookup.remove(&id) {
+            for (name, _) in names {
+                self.dictionary.remove(&name);
+            }
+        }
+        self.sources.retain(|_, s| s.bundle != id);
+        self.overlays.remove(&id);
+        if self.overlays.is_empty() {
+            self.overlay_pos = UVec4::new(0, self.atlas_dim.y, 0, 0);
+        }
     }
 
     /// Note which file (and which part of it) each texture `sort_image` is
@@ -869,30 +915,45 @@ impl TexManager {
         Ok(src.path)
     }
 
+    /// Repack the apps' textures after one was dropped. The overlay region
+    /// is left as it is, pixels and names, so an overlay's models still
+    /// point at their textures through an app's reload.
     pub fn rebuild_atlas(&mut self, world: &mut World, loggy: &mut Loggy) {
-        self.atlas = image::RgbaImage::new(self.atlas_dim.x, self.atlas_dim.y);
-        self.dictionary = HashMap::new();
-        let hash = self.bundle_lookup.drain().collect_vec();
-        let images = hash
-            .iter()
-            .map(|(k, v)| {
+        let overlays = self.overlays.clone();
+        let mut kept_lookup = FxHashMap::default();
+        let mut kept_names = HashMap::new();
+        let mut images = vec![];
+        for (id, v) in self.bundle_lookup.drain().collect_vec() {
+            if overlays.contains(&id) {
+                for (name, _) in &v {
+                    if let Some(pos) = self.dictionary.get(name) {
+                        kept_names.insert(name.clone(), *pos);
+                    }
+                }
+                kept_lookup.insert(id, v);
+            } else {
                 let vv = v
                     .iter()
-                    .map(|(s, pos)| {
-                        let im = self.get_img_from_pos(pos);
-                        (s, im)
-                    })
+                    .map(|(s, pos)| (s.clone(), self.get_img_from_pos(pos)))
                     .collect_vec();
-                (k, vv)
-            })
-            .collect_vec();
-        self.reset();
-        for (bundle_id, v) in images {
-            for (name, img) in v {
-                self.sort_image(world, &name, img, *bundle_id, None, true, loggy);
+                images.push((id, vv));
             }
         }
-        //
+        // clear the app region only, then pack the apps' textures again
+        let top = (self.overlay_pos.y - self.overlay_pos.w).min(self.atlas_dim.y);
+        let end = (top * self.atlas_dim.x * 4) as usize;
+        let raw: &mut [u8] = &mut self.atlas;
+        raw[..end].fill(0);
+        self.atlas_pos = UVec4::new(0, 0, 0, 0);
+        self.dictionary = kept_names;
+        self.bundle_lookup = kept_lookup;
+        let pos = self.locate(default_tex_image());
+        self.dictionary.insert(DEFAULT_TEX.to_string(), pos);
+        for (bundle_id, v) in images {
+            for (name, img) in v {
+                self.sort_image(world, &name, img, bundle_id, None, true, loggy);
+            }
+        }
     }
 }
 
@@ -1535,5 +1596,38 @@ mod tests {
             [0, 0, 255, 255],
             "blue's gutter is blue"
         );
+    }
+
+    /// An overlay's textures pack from the bottom, apart from the app's, so
+    /// an app's repack (its reload) leaves them where they were, pixels and
+    /// all; closing the last overlay frees the region.
+    #[test]
+    fn an_apps_repack_leaves_overlay_textures_in_place() {
+        let mut tm = TexManager::new();
+        let mut world = World::new(std::sync::mpsc::channel().0);
+        let mut loggy = Loggy::new();
+        let (app, tool) = (0u8, 3u8);
+        tm.set_overlay(tool);
+        let red = RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]));
+        let blue = RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 255, 255]));
+        tm.overwrite_texture("app_art", red.clone(), &mut world, app, &mut loggy);
+        tm.overwrite_texture("pane", blue, &mut world, tool, &mut loggy);
+        let pane = tm.get_tex("pane");
+        assert!(pane.y > 0.5, "overlays pack from the bottom");
+
+        // the app reloads: its textures go, the atlas is repacked
+        tm.remove_bundle_content(app);
+        tm.rebuild_atlas(&mut world, &mut loggy);
+        assert_eq!(tm.get_tex("pane"), pane, "the overlay's slot stays");
+        assert_eq!(px(&tm, pane, 4, 4), [0, 0, 255, 255], "and its pixels");
+        assert!(tm.get_tex_or_not("app_art").is_none());
+        assert_eq!(tm.get_tex(DEFAULT_TEX), default_tex_uv());
+        // the app's textures come back in its own region
+        tm.overwrite_texture("app_art", red, &mut world, app, &mut loggy);
+        assert!(tm.get_tex("app_art").y < 0.5);
+
+        tm.drop_overlay(tool);
+        assert!(tm.get_tex_or_not("pane").is_none());
+        assert_eq!(tm.overlay_pos, UVec4::new(0, MAX_HEIGHT, 0, 0), "region freed");
     }
 }

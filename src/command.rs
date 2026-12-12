@@ -5057,10 +5057,30 @@ pub fn soft_reset(core: &mut Core, bundle_id: u8) -> bool {
         #[cfg(feature = "headed")]
         core.tex_manager
             .rebuild_atlas(&mut core.world, &mut core.loggy);
-        core.model_manager.reset();
+        // only this bundle's models: an overlay up over it keeps its own
+        core.model_manager.reset_bundle(bundle_id);
         // core.gui.clean(); // TODO
         core.world.destroy(bundle_id);
+        // An overlay driving the view keeps it through the app's reset: the
+        // app's camera starts again from the reset one, kept aside as before.
+        let driver = core
+            .bundle_manager
+            .view_driver
+            .map(|(d, _)| d)
+            .filter(|d| *d != bundle_id);
+        let g = &core.global;
+        let view = (g.cam_pos, g.simple_cam_rot, g.smooth_cam_pos, g.smooth_cam_rot, g.cam_ortho);
         core.global.clean();
+        if let Some(d) = driver {
+            let fresh = crate::bundle::SavedView {
+                pos: core.global.cam_pos,
+                rot: core.global.simple_cam_rot,
+                ortho: core.global.cam_ortho,
+            };
+            core.bundle_manager.view_driver = Some((d, fresh));
+            let g = &mut core.global;
+            (g.cam_pos, g.simple_cam_rot, g.smooth_cam_pos, g.smooth_cam_rot, g.cam_ortho) = view;
+        }
         core.ent_manager.reset_by_bundle(bundle_id);
         children.iter().for_each(|c| {
             soft_reset(core, *c);
@@ -5183,6 +5203,9 @@ pub fn close_overlays(core: &mut Core) -> usize {
     for id in &ids {
         core.release_view(*id);
         core.ent_manager.reset_by_bundle(*id);
+        core.model_manager.reset_bundle(*id);
+        #[cfg(feature = "headed")]
+        core.tex_manager.drop_overlay(*id);
         core.world.destroy(*id);
     }
     ids.len()
@@ -5205,6 +5228,9 @@ pub fn close_overlay(core: &mut Core, id: u8) -> bool {
         core.overlay_res = None;
     }
     core.ent_manager.reset_by_bundle(id);
+    core.model_manager.reset_bundle(id);
+    #[cfg(feature = "headed")]
+    core.tex_manager.drop_overlay(id);
     core.world.destroy(id);
     // the stand-in for a missing tool hands the screen back to what was up
     if was_nil {
@@ -5732,6 +5758,11 @@ async fn async_load_app(
         bundle.overlay = true;
     }
     let privileged = bundle.overlay;
+    // an overlay's textures pack apart from the app's (TexManager::overlay_pos)
+    #[cfg(feature = "headed")]
+    if privileged {
+        core.tex_manager.set_overlay(bundle.id);
+    }
 
     let bundle_id = bundle.id;
     let resources = core.gui.make_morsel();

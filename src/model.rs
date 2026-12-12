@@ -45,6 +45,9 @@ pub struct ModelManager {
     /// dropped from here, so anything missing was made by code. The model
     /// editor overlay reads the file itself rather than the packed mesh.
     pub sources: HashMap<String, (u8, String)>,
+    /// Which bundle last made each model, so a reload drops only its own
+    /// (`reset_bundle`) and an overlay's survive the app's.
+    pub owners: HashMap<String, u8>,
     /// This instance's skeletons and animation clock, shared with its Lua
     /// threads (see `skeleton::Rig`).
     pub rig: std::sync::Arc<crate::skeleton::Rig>,
@@ -126,6 +129,7 @@ impl ModelManager {
             // CUSTOM,
             DICTIONARY,
             sources: HashMap::new(),
+            owners: HashMap::new(),
             rig: crate::skeleton::Rig::new(),
         }
     }
@@ -368,6 +372,7 @@ impl ModelManager {
 
                         world.index_model(bundle_id, &mesh.base_name, Rc::clone(&mesh));
                         // world.index_texture_alias(bundle_id, name, direct)
+                        self.owners.insert(mesh.base_name.clone(), bundle_id);
                         self.DICTIONARY
                             .insert(mesh.base_name.clone(), Rc::clone(&mesh));
                         // let compound_name = format!("{}.{}", lower, mesh.0).to_lowercase();
@@ -383,6 +388,7 @@ impl ModelManager {
                                     ),
                                 );
                                 world.index_model(bundle_id, &m.base_name, Rc::clone(&m));
+                                self.owners.insert(m.base_name.clone(), bundle_id);
                                 self.DICTIONARY.insert(m.base_name.clone(), Rc::clone(&m));
                             }
                             loggy.log(
@@ -390,6 +396,7 @@ impl ModelManager {
                                 &format!("multi-model {} stored as {}", i, m.name),
                             );
                             world.index_model(bundle_id, &m.name, Rc::clone(&m));
+                            self.owners.insert(m.name.clone(), bundle_id);
                             self.DICTIONARY.insert(m.name.clone(), m);
                         }
                     }
@@ -593,6 +600,7 @@ impl ModelManager {
 
         world.index_model(bundle_id, &model.base_name, Rc::clone(&model));
 
+        self.owners.insert(model.base_name.clone(), bundle_id);
         match self.DICTIONARY.insert(model.base_name.clone(), model) {
             Some(m) => Some(m.base_name.clone()),
             _ => None,
@@ -748,6 +756,7 @@ impl ModelManager {
         let rced_model = Rc::new(model);
         //TODO is this mapped at some point?
         world.index_model(bundle_id, &name, Rc::clone(&rced_model));
+        self.owners.insert(name.clone(), bundle_id);
         self.DICTIONARY.insert(name.clone(), rced_model);
         // TODO log(format!("created new model cube {}", name));
     }
@@ -755,10 +764,33 @@ impl ModelManager {
     pub fn reset(&mut self) {
         self.DICTIONARY.clear();
         self.sources.clear();
+        self.owners.clear();
         self.DICTIONARY
             .insert("cube".to_string(), self.cube_model());
         self.DICTIONARY
             .insert("plane".to_string(), self.plane_model());
+    }
+
+    /// Drop the models bundle `id` made, and nobody else's: an app's reload
+    /// leaves an open overlay's meshes (and the entities drawing them) be.
+    pub fn reset_bundle(&mut self, id: u8) {
+        let mine: Vec<String> = self
+            .owners
+            .iter()
+            .filter(|(_, b)| **b == id)
+            .map(|(n, _)| n.clone())
+            .collect();
+        for name in mine {
+            self.owners.remove(&name);
+            self.DICTIONARY.remove(&name);
+        }
+        self.sources.retain(|_, (b, _)| *b != id);
+        self.DICTIONARY
+            .entry("cube".to_string())
+            .or_insert_with(|| Rc::clone(&self.CUBE));
+        self.DICTIONARY
+            .entry("plane".to_string())
+            .or_insert_with(|| Rc::clone(&self.PLANE));
     }
 }
 #[repr(C)]

@@ -183,10 +183,13 @@ silt's `hotswap` (no `_functions`) would rerun the file's top level over the
 live globals instead of reloading. It isn't used: an app's `main()` wouldn't
 run again, so entities and tiles made there would be stale.
 
-`command::reload` (and so a `"root"` swap) resets the camera and clears
-**every** model (`ModelManager::reset`), an open overlay's included, and
-repacks the atlas. An overlay with 3D of its own has to rebuild after it
-(edit-chor's `pane_restore`).
+`command::reload` (and so a `"root"` swap) drops only the reloaded bundle's
+models (`ModelManager::owners`, `reset_bundle`) and repacks only the apps'
+textures: an overlay's pack up from the bottom of the atlas
+(`TexManager::overlay_pos`, `set_overlay`, `drop_overlay`) and keep their
+slots, since a mesh's uvs are baked in. An overlay driving the view keeps its
+camera (`soft_reset`). So an open overlay's 3D lives through the app's
+reload untouched; don't reintroduce a global model or atlas reset there.
 
 ## Overlays hand over and borrow resolution (`app.tool`, `Core::overlay_res`)
 

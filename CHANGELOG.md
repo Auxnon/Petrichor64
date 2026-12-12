@@ -1,5 +1,7 @@
 ## UNRELEASED
 
+- **An open tool lives through the app's reload untouched.** Reloading the app (a save that changes top-level code, Ctrl+R) used to drop every model and repack every texture, the tools' included, and reset the camera, so the source editor's pane flashed while it rebuilt. Models now belong to the bundle that made them and only the reloaded one's go; tools' textures pack in their own region of the atlas that an app's repack leaves alone; a tool driving the view keeps its camera
+- `--features kitchensink` builds again (the embedded web build broke on the overlay resolution)
 - `chor pack` names a bundle's files relative to the game (`witch/assets/cat.png`), as sharing does. It used to store each file's full path on the packing machine, home folder and user name included, in every `.game.png` it made
 - `chor pack` uses the engine's icon for a game with no `icon.png`, instead of failing
 - **`app.tool(name, asset)`: one tool hands over to another**, opened on an asset, and returns the tool's name or `nil`. Tools are found by name, not from a fixed list: an overlay already loaded (built in or from disk; `model`, `model-chor` and `builtin:model` all match), else one built into this chor. The one found wakes (or opens) and hears `wake('open', asset)`. The source editor uses it for Shift+Enter on a texture or model name; the image editor opens a texture flat in its canvas, the model editor the app's nearest entity of that model. See `guide/tool.md`
