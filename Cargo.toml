@@ -138,7 +138,7 @@ colored="3.1.1"
 
 
 # used by imageproc
-getrandom = {version="0.3.3", features=["wasm_js"]}
+getrandom = {version="0.3.4", features=["wasm_js"]}
 
 imageproc="0.26.0"
 gltf="1.4.1"
