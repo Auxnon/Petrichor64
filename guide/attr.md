@@ -11,7 +11,7 @@ Tweak monitor properties, lock mouse, disable console, etc. If there's a global 
 
 **Monitor**
 
-- resolution: number - CRT screen resolution works off a single value to auto determine aspect ratio based on window size. Can differ from render pipeline's resolution.
+- resolution: number - CRT screen resolution works off a single value to auto determine aspect ratio based on window size. Can differ from render pipeline's resolution. From an overlay it holds only while that overlay is awake: the app's own comes back when the overlay sleeps or closes, or when it sets `resolution=0`. The source editor uses this to render at the window's own width, so its letters stay sharp.
 - curvature: number
 - flatness: number
 - dark: number

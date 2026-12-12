@@ -186,6 +186,15 @@ run again, so entities and tiles made there would be stale.
 repacks the atlas. An overlay with 3D of its own has to rebuild after it
 (edit-chor's `pane_restore`).
 
+## Overlays hand over and borrow resolution (`app.tool`, `Core::overlay_res`)
+
+`app.tool(name, asset)` (`command::open_tool`) sleeps the caller, wakes or
+loads the named built-in tool, and calls its `wake('open', asset)`; a freshly
+loaded tool hears that right after `main()`, before it has a camera. An
+overlay's `attr{resolution}` goes to `Core::overlay_res`, not the app's
+`crt_resolution`, and `Core::render_resolution` uses it only while that
+overlay is awake (the render loop and the post pass's uniform both read it).
+
 ## The gear and command strip (`src/strip.rs`, `src/droid.rs`)
 
 Studio builds draw a gear in the bottom right corner of the system gui layer

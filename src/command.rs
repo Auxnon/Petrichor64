@@ -4779,6 +4779,21 @@ function app.doze() end",
 
         let pitcher = main_pitcher.clone();
         lua_lib!(
+            "tool",
+            move |_, _, (name, asset): (String, Option<String>)| {
+                lua_err!(pitcher.send((bundle_id, MainCommmand::AppTool(name, asset))));
+                Ok(Value::Nil)
+            },
+            "overlay only: hand over to another built-in tool (paint, model, edit, sound, tile), opened on an asset",
+            "
+---@param name string \"paint\", \"model\", \"edit\", \"sound\" or \"tile\"
+---@param asset string? the texture or model it should open on
+function app.tool(name, asset) end",
+            &mut app
+        );
+
+        let pitcher = main_pitcher.clone();
+        lua_lib!(
             "stay",
             move |_, _, (): ()| {
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppStay)));
@@ -5173,6 +5188,9 @@ pub fn close_overlay(core: &mut Core, id: u8) -> bool {
     }
     core.unhide_all();
     core.release_view(id);
+    if core.overlay_res.is_some_and(|(o, _)| o == id) {
+        core.overlay_res = None;
+    }
     core.ent_manager.reset_by_bundle(id);
     core.world.destroy(id);
     true
@@ -5240,6 +5258,71 @@ pub fn toggle_tile_overlay(core: &mut Core) {
         TILE_OVERLAY,
         "the tile editor isn't built into this chor (it needs the studio feature, and github.com/Auxnon/tile-chor at build time)",
     );
+}
+
+/// The built-in tool a short name means: `app.tool`'s first argument.
+pub fn builtin_tool_dir(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "paint" | "image" => PAINT_OVERLAY,
+        "model" => MODEL_OVERLAY,
+        "edit" => EDIT_OVERLAY,
+        "sound" => SOUND_OVERLAY,
+        "tile" => TILE_OVERLAY,
+        _ => return None,
+    })
+}
+
+/// `app.tool(name, asset)`: one tool handing over to another. The other is
+/// woken, or opened (putting the rest to sleep, the caller included), then
+/// told what to open with `wake('open', asset)`. A freshly opened tool hears
+/// it after its `main()`, so it must be ready to hold the asset until it has
+/// set itself up.
+pub fn open_tool(core: &mut Core, caller: u8, name: &str, asset: Option<String>) {
+    if !core.bundle_manager.is_overlay(caller) || core.global.locked {
+        return;
+    }
+    let Some(dir) = builtin_tool_dir(name) else {
+        core.loggy.log(
+            LogType::LuaError,
+            &format!("app.tool: no tool called {:?} (paint, model, edit, sound, tile)", name),
+        );
+        return;
+    };
+    let id = match core.bundle_manager.find_by_directory(dir) {
+        Some(id) => {
+            core.wake_overlay(id);
+            id
+        }
+        None => {
+            if crate::builtin::scripts(dir).is_none() {
+                core.loggy.log(
+                    LogType::ConfigError,
+                    &format!("app.tool: {} isn't built into this chor", name),
+                );
+                return;
+            }
+            for other in core.bundle_manager.overlays() {
+                core.doze_overlay(other, true);
+            }
+            match load_overlay(core, dir) {
+                Ok(id) => id,
+                Err(e) => {
+                    core.loggy.log(
+                        LogType::ConfigError,
+                        &format!("{} overlay failed: {}", dir, e),
+                    );
+                    return;
+                }
+            }
+        }
+    };
+    if let Some(asset) = asset {
+        if let Some(b) = core.bundle_manager.bundles.get(&id) {
+            let _ = b
+                .lua
+                .call_named("wake".to_string(), vec!["open".into(), asset.into()]);
+        }
+    }
 }
 
 fn toggle_builtin_overlay(core: &mut Core, dir: &str, missing: &str) {
@@ -6174,6 +6257,9 @@ pub enum MainCommmand {
     CloseAnswer(bool),
     /// `app.doze()`: an overlay putting itself to sleep.
     AppDoze,
+    /// `app.tool(name, asset)`: an overlay handing over to another built-in
+    /// tool, which wakes (or opens) and hears `wake('open', asset)`.
+    AppTool(String, Option<String>),
     /// An overlay's `doze()` hook has run: true when it may sleep now.
     DozeAnswer(bool),
     /// `app.source(texture)`: the app's image file a texture can be saved to

@@ -3572,6 +3572,12 @@ impl Core {
         for (k, v) in table.iter() {
             #[cfg(feature = "headed")]
             match k.as_str() {
+                // an overlay's is its own, for while it's up: it never
+                // overwrites the app's (0 hands the app's back)
+                "resolution" if self.bundle_manager.is_overlay(id) => {
+                    let res = Self::val2float(v);
+                    self.overlay_res = (res >= 1.).then_some((id, res));
+                }
                 "resolution" => self.global.screen_effects.crt_resolution = Self::val2float(v),
                 "curvature" => self.global.screen_effects.corner_harshness = Self::val2float(v),
                 "flatness" => self.global.screen_effects.corner_ease = Self::val2float(v),
@@ -4637,6 +4643,9 @@ impl Core {
                     }
                 }
                 MainCommmand::AppDoze => self.sleep_overlay(id),
+                MainCommmand::AppTool(name, asset) => {
+                    crate::command::open_tool(self, id, &name, asset)
+                }
                 MainCommmand::DozeAnswer(ok) => self.doze_answer(id, ok),
                 MainCommmand::CloseAnswer(ok) => {
                     self.leave_answer(id, ok);

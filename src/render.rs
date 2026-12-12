@@ -144,9 +144,10 @@ fn shadow_normal_offset(global: &crate::global::Global, map_size: u32) -> f32 {
 
 pub fn render_loop(core: &mut Core, iteration: u64) -> DrawState {
     // the scene renders at crt_resolution (see Gfx::render_size), which attr
-    // and chip() can change at any time
+    // and chip() can change at any time, or at an awake overlay's own
+    // (Core::render_resolution)
     core.gfx
-        .set_render_resolution(core.global.screen_effects.crt_resolution);
+        .set_render_resolution(core.render_resolution());
     // LCD (modernize) draws the gui at full resolution over the post pass;
     // the CRT keeps it in the scene so it curves and scanlines with it
     let gui_on_top = core.global.screen_effects.modernize > 0.;
@@ -226,7 +227,7 @@ pub fn render_loop(core: &mut Core, iteration: u64) -> DrawState {
         core.global.iteration as f32 / 30.,
         gfx.size.width as f32,
         gfx.size.height as f32,
-        core.global.screen_effects.crt_resolution,
+        core.render_resolution(),
         core.global.screen_effects.corner_harshness,
         core.global.screen_effects.corner_ease,
         core.global.screen_effects.glitchiness[0],
