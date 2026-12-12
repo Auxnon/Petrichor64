@@ -91,7 +91,7 @@ pub async fn pack(
         Some(pic) => pic.to_owned(),
         None => "icon.png".to_string(),
     });
-    crate::file_util::pack_zip(sources, icon, &pack_name, loggy).await
+    crate::file_util::pack_zip(&path, sources, icon, &pack_name, loggy).await
 }
 
 /// Lightweight, engine-free CLI bundler. Zips a folder's `assets/` and
@@ -123,7 +123,7 @@ pub async fn pack_folder(dir: &str, out: Option<&str>, loggy: &mut Loggy) -> Res
         LogType::Config,
         &format!("packing {} files -> {}", sources.len(), pack_name),
     );
-    crate::file_util::pack_zip(sources, icon, &pack_name, loggy).await
+    crate::file_util::pack_zip(&path, sources, icon, &pack_name, loggy).await
 }
 
 /// Pack an app folder for sending to someone: `<name>.game.png` (the icon

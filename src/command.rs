@@ -5357,6 +5357,10 @@ pub fn open_nil_tool(core: &mut Core, key: &str) {
     }
 }
 
+// TODO (PLAN.md, "tools load from the engine's own data folder"): look in
+// `<data>/petrichor64/tools/` (the saves' location, `stow::default_dir`) as a
+// third place, before the built-ins, so a tool can be replaced or added
+// without rebuilding.
 /// `app.tool(name, asset)`: one tool handing over to another. Nothing about
 /// which tools exist is fixed here: an overlay already loaded (built in or
 /// from disk, awake or asleep) is found by its name, and otherwise a built-in

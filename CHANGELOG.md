@@ -1,5 +1,7 @@
 ## UNRELEASED
 
+- `chor pack` names a bundle's files relative to the game (`witch/assets/cat.png`), as sharing does. It used to store each file's full path on the packing machine, home folder and user name included, in every `.game.png` it made
+- `chor pack` uses the engine's icon for a game with no `icon.png`, instead of failing
 - **`app.tool(name, asset)`: one tool hands over to another**, opened on an asset, and returns the tool's name or `nil`. Tools are found by name, not from a fixed list: an overlay already loaded (built in or from disk; `model`, `model-chor` and `builtin:model` all match), else one built into this chor. The one found wakes (or opens) and hears `wake('open', asset)`. The source editor uses it for Shift+Enter on a texture or model name; the image editor opens a texture flat in its canvas, the model editor the app's nearest entity of that model. See `guide/tool.md`
 - **A tool this chor doesn't have shows "no signal"** instead of only a console line: its key, its strip icon and `app.tool` all open a built-in stand-in naming what's missing. Any key or click dismisses it and the tool that was up comes back
 - A gui layer that changes hands no longer keeps its last owner's frame: a tool that draws only in 3D, coming back after another, showed that one's gui over itself

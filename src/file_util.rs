@@ -304,6 +304,7 @@ fn handle_zip_error(err: ZipError) -> P64Error {
 // operation as unsupported instead.
 #[cfg(target_arch = "wasm32")]
 pub async fn pack_zip(
+    _root: &Path,
     _sources: Vec<&str>,
     _thumb: PathBuf,
     _out: &str,
@@ -317,6 +318,7 @@ pub async fn pack_zip(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn pack_zip(
+    root: &Path,
     sources: Vec<&str>,
     thumb: PathBuf,
     out: &str,
@@ -324,14 +326,18 @@ pub async fn pack_zip(
 ) -> Result<(), P64Error> {
     // use tokio::io::AsyncWriteExt;
 
-    let bin = get_file_buffer_from_path(thumb)?;
-    if bin.is_empty() {
-        loggy.log(
-            LogType::ConfigError,
-            &"unable to pack file as icon chosen is not available, is it in the game directory root?",
-        );
-        return Err(P64Error::IoEmptyFile);
-    }
+    // A game with no icon.png gets the engine's own, as sharing does
+    // (asset::export_app): packing shouldn't fail over a picture.
+    let bin = get_file_buffer_from_path(thumb)
+        .ok()
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| {
+            loggy.log(
+                LogType::Config,
+                "no icon.png in the game folder: using the engine's icon",
+            );
+            include_bytes!("../petrichor-icon.png").to_vec()
+        });
 
     loggy.log(
         LogType::Config,
@@ -353,7 +359,8 @@ pub async fn pack_zip(
     let mut writer = ZipFileWriter::with_tokio(&mut new_file);
 
     for source in sources {
-        let builder = ZipEntryBuilder::new(source.into(), async_zip::Compression::Stored);
+        let builder =
+            ZipEntryBuilder::new(bundle_entry_name(root, source).into(), async_zip::Compression::Stored);
         // let entry=writer.write_entry_stream(builder).await.map_err(|e| handle_zip_error(e))?;
 
         let data = get_file_buffer(&source)?;
@@ -362,6 +369,57 @@ pub async fn pack_zip(
 
     writer.close().await?;
     Ok(())
+}
+
+/// The name a file goes into a bundle under: `<game>/assets/x.png`, relative
+/// to the game's folder, never the path it had on this machine (which put the
+/// packer's home folder and user name into every shared game). The unpacker
+/// keys on the folder above the file, so this is what it expects too.
+pub fn bundle_entry_name(root: &Path, source: &str) -> String {
+    let game = root
+        .canonicalize()
+        .unwrap_or_else(|_| root.to_path_buf())
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("game")
+        .to_string();
+    let p = Path::new(source);
+    let rel = match p.strip_prefix(root) {
+        Ok(r) => r.to_path_buf(),
+        // not under root as given: its kind folder and file name
+        Err(_) => p
+            .components()
+            .rev()
+            .take(2)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect(),
+    };
+    format!("{}/{}", game, rel.to_string_lossy().replace('\\', "/"))
+}
+
+#[cfg(test)]
+mod bundle_name_tests {
+    use super::bundle_entry_name;
+    use std::path::Path;
+
+    #[test]
+    fn a_bundle_entry_is_relative_to_the_game() {
+        let root = Path::new("/home/someone/games/witch");
+        assert_eq!(
+            bundle_entry_name(root, "/home/someone/games/witch/assets/cat.png"),
+            "witch/assets/cat.png"
+        );
+        assert_eq!(
+            bundle_entry_name(root, "/home/someone/games/witch/sounds/meow.ogg"),
+            "witch/sounds/meow.ogg"
+        );
+        assert_eq!(
+            bundle_entry_name(root, "/elsewhere/scripts/main.lua"),
+            "witch/scripts/main.lua"
+        );
+    }
 }
 
 /// A stored (uncompressed) zip of `entries`, after `header` if there is one:

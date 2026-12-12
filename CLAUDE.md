@@ -127,8 +127,10 @@ Wiring lives in `src/asset.rs` (`decode_ogg`, `load_sounds_from_dir`,
 `load_sounds_from_buffers`) and the load funnel `command.rs::async_load_app`.
 Directory games load from disk; packed `.game.png` games decode the bundled
 `sounds/` entries in `asset::unpack` (whitelist `["assets","scripts","sounds"]`).
-**Known gap:** the *packer* (`collect_packable_sources`/`pack_folder`) does not
-yet bundle `sounds/` into `.game.png`, so packed-game sound loading is untested.
+The packer (`collect_packable_sources`, used by `chor pack` and the share
+button) bundles `sounds/*.ogg` and `assets/*.chunk` too; a packed game's
+sounds and chunks load back (checked end to end). Bundle entries are named
+relative to the game folder (`file_util::bundle_entry_name`).
 
 ## Meshes from tools: `mod()` polygon/line forms and `glb()`
 

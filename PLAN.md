@@ -672,6 +672,20 @@ app.samples()            -- ids + PCM (needs DumpSample)
 app.set_sample(id, pcm)
 ```
 
+### TODO: tools load from the engine's own data folder
+
+The tools are apps of their own (`app.tool` finds them by name, and a missing
+one shows "no signal"), so a person should be able to swap one out or add one
+without rebuilding chor. **TODO:** at start, load tools from a `tools/` folder
+in the same Petrichor data location the saves use: `asset::app_home()` on a
+phone, else `dirs::data_dir()/petrichor64` (see `stow::default_dir`), i.e.
+`<data>/petrichor64/tools/<name>/`. One there would stand in for the built-in
+of the same name (`command::tool_key`), and its `icon.png` and a declared key
+would drive the strip and the shortcut instead of today's fixed five
+(`strip.rs`, `toggle_*_overlay`). Trust: these run with the `app.*` table, so
+only the person's own data folder, never the edited app's (see the trust
+boundary below).
+
 ### Two constraints worth knowing before designing UI
 
 - **Compositing is alpha-*tested*, not blended**: `if (system.a < 0.1)` picks the
