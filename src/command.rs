@@ -4766,6 +4766,19 @@ function app.close() end",
 
         let pitcher = main_pitcher.clone();
         lua_lib!(
+            "doze",
+            move |_, _, (): ()| {
+                lua_err!(pitcher.send((bundle_id, MainCommmand::AppDoze)));
+                Ok(Value::Nil)
+            },
+            "overlay only: put this overlay to sleep, as its own key does",
+            "
+function app.doze() end",
+            &mut app
+        );
+
+        let pitcher = main_pitcher.clone();
+        lua_lib!(
             "stay",
             move |_, _, (): ()| {
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppStay)));
@@ -5240,7 +5253,7 @@ fn toggle_builtin_overlay(core: &mut Core, dir: &str, missing: &str) {
                 core.wake_overlay(id);
             }
         } else {
-            core.sleep_overlay(id);
+            core.doze_overlay(id, false);
         }
         return;
     }
@@ -5257,7 +5270,7 @@ fn toggle_builtin_overlay(core: &mut Core, dir: &str, missing: &str) {
     // One tool at a time: their panes are all in front of the same camera and
     // would cut through each other. Opening one puts the others to sleep.
     for other in core.bundle_manager.overlays() {
-        core.sleep_overlay(other);
+        core.doze_overlay(other, true);
     }
     if let Err(e) = load_overlay(core, dir) {
         core.loggy.log(
@@ -5290,6 +5303,39 @@ pub struct Leaving {
 }
 
 impl Core {
+    /// Put an overlay away the polite way: its `doze` global hears of it.
+    /// With `now` it sleeps at once (another tool is taking its place).
+    /// Otherwise it is asked, and may answer false to stay up while it
+    /// puts itself away, ending with `app.doze()`. Asked again meanwhile, it
+    /// is brought back instead (`wake('wake')`).
+    pub fn doze_overlay(&mut self, id: u8, now: bool) {
+        if !self.bundle_manager.is_overlay(id) || self.bundle_manager.is_asleep(id) {
+            return;
+        }
+        let Some(b) = self.bundle_manager.bundles.get_mut(&id) else {
+            return;
+        };
+        if now {
+            b.lua.ask_doze(true);
+            self.sleep_overlay(id);
+        } else if b.dozing {
+            b.dozing = false;
+            let _ = b.lua.call_named("wake".to_string(), vec!["wake".into()]);
+        } else if b.lua.ask_doze(false) {
+            b.dozing = true;
+        } else {
+            self.sleep_overlay(id);
+        }
+    }
+
+    /// An overlay's answer to being asked to sleep.
+    pub fn doze_answer(&mut self, id: u8, ok: bool) {
+        let dozing = self.bundle_manager.bundles.get(&id).is_some_and(|b| b.dozing);
+        if ok && dozing {
+            self.sleep_overlay(id);
+        }
+    }
+
     /// Put an overlay away, keeping it in memory. It gives up the view and
     /// its hold on the app's pause until it wakes.
     pub fn sleep_overlay(&mut self, id: u8) {
@@ -5312,7 +5358,7 @@ impl Core {
         }
         for other in self.bundle_manager.overlays() {
             if other != id {
-                self.sleep_overlay(other);
+                self.doze_overlay(other, true);
             }
         }
         self.bundle_manager.set_asleep(id, false);
@@ -5321,7 +5367,7 @@ impl Core {
             self.take_view(id);
         }
         if let Some(b) = self.bundle_manager.bundles.get(&id) {
-            let _ = b.lua.call_named("wake".to_string(), vec![]);
+            let _ = b.lua.call_named("wake".to_string(), vec!["wake".into()]);
         }
     }
 
@@ -5730,7 +5776,7 @@ pub fn reload(core: &mut Core, bundle_id: u8) {
         for id in core.bundle_manager.overlays() {
             if id != bundle_id && !core.bundle_manager.is_asleep(id) {
                 if let Some(b) = core.bundle_manager.bundles.get(&id) {
-                    let _ = b.lua.call_named("wake".to_string(), vec![]);
+                    let _ = b.lua.call_named("wake".to_string(), vec!["reload".into()]);
                 }
             }
         }
@@ -6126,6 +6172,10 @@ pub enum MainCommmand {
     AppStay,
     /// An overlay's answer to being asked to close (its `close` global).
     CloseAnswer(bool),
+    /// `app.doze()`: an overlay putting itself to sleep.
+    AppDoze,
+    /// An overlay's `doze()` hook has run: true when it may sleep now.
+    DozeAnswer(bool),
     /// `app.source(texture)`: the app's image file a texture can be saved to
     /// (path relative to the app), or why it can't.
     AppSource(String, SyncSender<Result<String, String>>),

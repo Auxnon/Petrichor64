@@ -76,6 +76,8 @@ pub struct Bundle {
     /// An overlay put away but kept: its VM lives, its loop isn't called, and
     /// it has no gui layer, entities on screen or input until it is woken.
     pub asleep: bool,
+    /// Asked to sleep (its `doze` hook) and still up, putting itself away.
+    pub dozing: bool,
     /// This overlay asked for the app to be paused (`app.pause`). The app is
     /// frozen while an awake overlay holds this.
     pub holds_pause: bool,
@@ -105,6 +107,7 @@ impl Bundle {
             paused: false,
             front: false,
             asleep: false,
+            dozing: false,
             holds_pause: false,
             drove: false,
         }
@@ -422,6 +425,7 @@ impl BundleManager {
         let changed = match self.bundles.get_mut(&id) {
             Some(b) if b.overlay && b.asleep != asleep => {
                 b.asleep = asleep;
+                b.dozing = false;
                 true
             }
             _ => false,

@@ -32,10 +32,20 @@ function close()
 	return false
 end
 
--- The overlay is on screen again after sleeping, or the app reloaded under
--- it (Ctrl+R keeps overlays). A reload drops every model: build them again.
-function wake() end
+-- The overlay is on screen again after sleeping (why is 'wake'), or the app
+-- reloaded under it (why is 'reload'; Ctrl+R keeps overlays). A reload drops
+-- every model: build them again.
+function wake(why) end
+
+-- The overlay is being put to sleep. With now false it is being asked (its
+-- own key or strip icon): return false to stay up a little longer, say to
+-- animate out, and call app.doze() when done. With now true it is already
+-- asleep (another tool took its place) and the result is ignored.
+function doze(now) end
 ```
+
+Pressing the tool's key again while it is still putting itself away brings
+it back: `wake('wake')` is called and it never slept. See [app.doze](#doze).
 
 Asking to quit a second time while an overlay is still holding the first
 goes through.

@@ -4636,6 +4636,8 @@ impl Core {
                         self.leaving = None;
                     }
                 }
+                MainCommmand::AppDoze => self.sleep_overlay(id),
+                MainCommmand::DozeAnswer(ok) => self.doze_answer(id, ok),
                 MainCommmand::CloseAnswer(ok) => {
                     self.leave_answer(id, ok);
                     self.leave_step(catcher);

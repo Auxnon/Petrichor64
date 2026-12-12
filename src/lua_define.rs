@@ -82,6 +82,10 @@ pub enum LuaTalk {
     /// The engine means to shut this overlay down: run its `close` global and
     /// send back whether it agreed (`MainCommmand::CloseAnswer`).
     Close,
+    /// An overlay is being put away: run its `doze` global with this flag.
+    /// False asks (the answer is `MainCommmand::DozeAnswer`); true tells it
+    /// that it is already asleep, and nothing is sent back.
+    Doze(bool),
 }
 
 /// What silt's function-only hot swap did with an edited script.
@@ -678,6 +682,15 @@ impl<'lt> LuaCore {
 
     /// Ask an overlay whether it may be shut down. False when there is no Lua
     /// thread to ask.
+    pub fn ask_doze(&self, now: bool) -> bool {
+        match &self.to_lua_tx {
+            Some(ltx) => ltx.send(LuaTalk::Doze(now)).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Ask an overlay whether it may be shut down. False when there is no Lua
+    /// thread to ask.
     pub fn ask_close(&self) -> bool {
         match &self.to_lua_tx {
             Some(ltx) => ltx.send(LuaTalk::Close).is_ok(),
@@ -1063,6 +1076,24 @@ pub(crate) fn handle_lua_talk<'gc, 'a>(
             };
             ctx.async_sender
                 .send((ctx.bundle_id, MainCommmand::CloseAnswer(ok)))?;
+        }
+        // As `close`: only a plain `false` keeps the overlay up, until it
+        // calls `app.doze()` itself.
+        LuaTalk::Doze(now) => {
+            let args = crate::silt_str::LArgs(vec![crate::host::Arg::Bool(now)]);
+            let ok = match vm.call_global(mc, "doze", args) {
+                None => true,
+                Some(Ok(v)) => !matches!(v, ExVal::Bool(false)),
+                Some(Err(e)) => {
+                    let s = error_string(e.into(), &ctx.scripts);
+                    ctx.loggy.send((LogType::LuaError, s))?;
+                    true
+                }
+            };
+            if !now {
+                ctx.async_sender
+                    .send((ctx.bundle_id, MainCommmand::DozeAnswer(ok)))?;
+            }
         }
     }
     Ok(false)

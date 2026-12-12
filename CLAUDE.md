@@ -296,7 +296,11 @@ Only one overlay is awake at a time. A tool's key or strip icon puts it to
 keeps its VM but is left out of `layer_order` (so no gui layer, no entities
 drawn), `input_owner` and `call_loop`, gives the view back (`drove`) and lets
 go of the app's pause (`holds_pause`, `BundleManager::sync_pause`: the app is
-frozen exactly while an awake overlay holds it). It closes for good by
+frozen exactly while an awake overlay holds it). An overlay hears of both
+ends: `Core::doze_overlay` runs its `doze(now)` global (`LuaTalk::Doze`), and
+on its own key a `false` answer leaves it up (`Bundle::dozing`) until it calls
+`app.doze()`, so it can animate out; `wake(why)` gets `'wake'` or `'reload'`.
+Call `sleep_overlay` directly only where the overlay must not be asked. It closes for good by
 `app.close()`, the console's `overlay off`, or when the app is left.
 
 Ctrl+R (`command::reload`, a soft reset) keeps overlays; awake ones get their
