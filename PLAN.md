@@ -903,8 +903,9 @@ with their web meaning: `new <name>` is `Request::New` (a `new` event on the
 a console line as if typed. `/play` runs the player build (`just
 web-player-build`: no `studio`) under the sandbox policy.
 
-For now the page has its own small editor (file list, textarea, uploads),
-because the tools can't run on the web yet.
+/edit runs the ultra studio build cross-origin isolated and edits with the
+engine's tools; the page keeps each `file` event (PUT to the project) and
+lists the files to add or delete. `just web-site` builds the studio as ultra.
 
 ### The tools on the web
 
@@ -947,9 +948,10 @@ TODO:
   call pauses, the worker posts the ask and resumes on the answer; silt can
   pause for GC debt but a native can't ask to yet). A service worker relay
   isn't CDN-friendly: it must be served from the page's own origin.
-- The site: listen for `file` events in /edit and PUT them, serve /edit the
-  ultra build with COOP/COEP (until the drop-in tier answers), and drop the
-  page editor.
+- Typing into edit-chor from the test harness (CDP key events) didn't land,
+  so a save that changes a script (a function swap, or a root change that
+  reloads) hasn't been seen on the web; an unchanged save has, end to end
+  through site-delta's /edit to the server.
 
 ## `chor -t` and the embedded TUI build
 

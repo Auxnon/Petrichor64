@@ -37,6 +37,8 @@ atlas.png
 web/dist/
 web/dist-player/
 web/player.html
+web/dist-ultra/
+web/ultra.html
 
 # generated game bundles (regenerate with: chor pack <dir>)
 /*.game.png

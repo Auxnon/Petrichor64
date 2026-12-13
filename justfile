@@ -127,23 +127,31 @@ web-player-build: synth-wasm
     rm web/player.html
 
 # Both web builds, for a site: the studio under <out>/studio and the player
-# under <out>/player (e.g. site-delta's petrichor-dist/engine).
-web-site out: web-build web-player-build
+# under <out>/player (e.g. site-delta's petrichor-dist/engine). The studio is
+# the ultra build, so its tools get their answers: the site must serve it,
+# and the page it runs on, with COOP/COEP. The player stays drop-in.
+web-site out: web-ultra-build web-player-build
     mkdir -p {{out}}/studio {{out}}/player
-    cp -r web/dist/. {{out}}/studio/
+    cp -r web/dist-ultra/. {{out}}/studio/
     cp -r web/dist-player/. {{out}}/player/
 
 # SharedArrayBuffer build. REQUIRES cross-origin isolation: the page must be
 # served with COOP `same-origin` + COEP `require-corp` headers, or
 # SharedArrayBuffer is unavailable and it fails at runtime. `trunk serve` does
 # not set these by default — put it behind a proxy or a header-capable server.
+# The page's own feature list is what trunk builds with, so the ultra builds
+# are made from web/index.html with `wasm` swapped for `wasm-ultra`.
 # wasm-ultra dev server (needs COOP/COEP cross-origin isolation).
-web-ultra:
-    trunk serve --features wasm-ultra
+web-ultra: synth-wasm
+    sed 's/,wasm,/,wasm-ultra,/' web/index.html > web/ultra.html
+    trunk serve web/ultra.html
 
-# Release wasm-ultra build.
-web-ultra-build:
-    trunk build --release --features wasm-ultra
+# Release wasm-ultra build into web/dist-ultra (the studio with its tools
+# answered; `just serve web/dist-ultra` sends the headers it needs).
+web-ultra-build: synth-wasm
+    sed 's/,wasm,/,wasm-ultra,/' web/index.html > web/ultra.html
+    trunk build web/ultra.html --release --dist web/dist-ultra
+    rm web/ultra.html
 
 # Packs the whole game (scripts + assets + sounds/*.ogg) into web/default.game.png,
 # which the engine unzips at boot when no /game.game.png is deployed.
