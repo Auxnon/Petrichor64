@@ -129,6 +129,22 @@ pub struct Core {
     /// each tick, and the worker gets no loop while it waits.
     #[cfg(target_arch = "wasm32")]
     pub web_ask: Option<crate::ask::Poll>,
+    /// The tools' VM workers (`web_vm.rs`).
+    #[cfg(all(feature = "headed", target_arch = "wasm32"))]
+    pub web_vms: Vec<crate::web_vm::WebVm>,
+    /// `app.swap` on the web: the swap for the cart's worker, posted by the
+    /// web host (`HostToVm::Swap`), and what finishes it when the worker
+    /// answers (`VmToHost::Swapped`, `Core::swap_done`).
+    #[cfg(target_arch = "wasm32")]
+    pub web_swap: Option<(String, String, String)>,
+    #[cfg(target_arch = "wasm32")]
+    pub web_swap_key: Option<((u8, String), String)>,
+    #[cfg(target_arch = "wasm32")]
+    pub web_swap_wait: Option<(
+        (u8, String),
+        String,
+        std::sync::mpsc::SyncSender<crate::command::SwapOut>,
+    )>,
     /// The gear and command strip (strip.rs).
     pub strip: crate::strip::State,
 }
@@ -362,6 +378,14 @@ impl<'core> Core {
             web_reload: false,
             #[cfg(target_arch = "wasm32")]
             web_ask: None,
+            #[cfg(all(feature = "headed", target_arch = "wasm32"))]
+            web_vms: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            web_swap: None,
+            #[cfg(target_arch = "wasm32")]
+            web_swap_key: None,
+            #[cfg(target_arch = "wasm32")]
+            web_swap_wait: None,
             strip: Default::default(),
             loggy,
             gfx,
@@ -475,6 +499,14 @@ impl<'core> Core {
             web_reload: false,
             #[cfg(target_arch = "wasm32")]
             web_ask: None,
+            #[cfg(all(feature = "headed", target_arch = "wasm32"))]
+            web_vms: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            web_swap: None,
+            #[cfg(target_arch = "wasm32")]
+            web_swap_key: None,
+            #[cfg(target_arch = "wasm32")]
+            web_swap_wait: None,
             strip: Default::default(),
             loggy,
             completed_bundles: FxHashMap::default(),
@@ -693,12 +725,7 @@ impl<'core> Core {
     /// `new` and `load` were given points nowhere.
     pub fn overlay_dir(&self, id: u8) -> Option<String> {
         let (_, dir) = self.overlay_edit_target(id)?;
-        let root = crate::asset::resolve_app_path(&dir);
-        Some(if root.is_dir() {
-            root.display().to_string()
-        } else {
-            dir
-        })
+        Some(app_folder(&dir).unwrap_or(dir))
     }
 
     /// The edited app's folder (resolved), when its files can be written: the
@@ -706,11 +733,8 @@ impl<'core> Core {
     /// has no files to write into.
     pub fn overlay_files(&self, id: u8) -> Result<(u8, String), String> {
         let (target, dir) = self.overlay_edit_target(id).ok_or("overlay only")?;
-        let root = crate::asset::resolve_app_path(&dir);
-        if !root.is_dir() {
-            return Err("packed game, its files can't be changed".into());
-        }
-        Ok((target, root.display().to_string()))
+        let root = app_folder(&dir).ok_or("packed game, its files can't be changed")?;
+        Ok((target, root))
     }
 
     pub fn log_channel_error(&mut self) {
@@ -880,5 +904,18 @@ impl Core {
     pub(crate) fn cart_files_dir(&mut self) -> Option<String> {
         let dir = self.bundle_manager.get_main_bundle().get_directory();
         self.policy.files_dir(dir)
+    }
+}
+
+/// An app's folder, resolved the way the loader found it, if its files can be
+/// written: natively a folder (not a packed game), on the web the cart's
+/// files mounted under its name (`file_util::web`).
+pub fn app_folder(dir: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    return crate::file_util::web::files(dir).map(|_| dir.to_string());
+    #[allow(unreachable_code)]
+    {
+        let root = crate::asset::resolve_app_path(dir);
+        root.is_dir().then(|| root.display().to_string())
     }
 }

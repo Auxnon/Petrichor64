@@ -293,7 +293,16 @@ impl World {
         bundle_id: u8,
         pitcher: Sender<(u8, MainCommmand)>,
     ) -> Sender<(TileCommand, SyncSender<TileResponse>)> {
-        println!("🟢World::make");
+        // On the web a bundle's tiles live in its VM worker, which syncs
+        // chunks here: no world thread (none can be spawned), and nothing is
+        // sent down the line this returns.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = pitcher;
+            self.init_local(bundle_id);
+            return std::sync::mpsc::channel().0;
+        }
+        #[allow(unreachable_code)]
         let sender = World::init(bundle_id, pitcher, self.loggy.clone());
         self.senders.insert(bundle_id, sender.clone());
         self.layers.insert(bundle_id, LayerModel::new());

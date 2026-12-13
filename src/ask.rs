@@ -125,6 +125,44 @@ asks! {
     AppNewTex(n: Box<NewTexIn>) -> Result<NewTexOut, String>;
 }
 
+macro_rules! tells {
+    ($( $var:ident $( ( $($a:ident : $t:ty),* ) )? ;)*) => {
+        /// A command main acts on and doesn't answer, that the web worker has
+        /// no other message for: the tools' `app.*` calls and their answers.
+        #[derive(Serialize, Deserialize, Debug)]
+        pub enum Tell { $( $var $( ( $($t),* ) )? ),* }
+
+        /// The worker's half: the command as a `Tell`, or back as it was.
+        pub fn split_tell(cmd: MainCommmand) -> Result<Tell, MainCommmand> {
+            match cmd {
+                $( MainCommmand::$var $( ( $($a),* ) )? => Ok(Tell::$var $( ( $($a),* ) )?), )*
+                other => Err(other),
+            }
+        }
+
+        /// Main's half: the command again.
+        pub fn build_tell(t: Tell) -> MainCommmand {
+            match t {
+                $( Tell::$var $( ( $($a),* ) )? => MainCommmand::$var $( ( $($a),* ) )?, )*
+            }
+        }
+    };
+}
+
+tells! {
+    AppPause(on: bool);
+    AppDrive(on: bool);
+    AppClose;
+    AppStay;
+    AppDoze;
+    CloseAnswer(yes: bool);
+    DozeAnswer(yes: bool);
+    Shdw(on: bool, size: Option<f32>, range: Option<f32>);
+    Gour(on: bool);
+    Anim(name: String, frames: Vec<String>, speed: u32);
+    Copy(s: String);
+}
+
 impl std::fmt::Debug for Ask {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Ask")
@@ -279,6 +317,16 @@ mod tests {
 
     /// Every command that carries a reply sender is either an ask or knowingly
     /// left out (it can't cross: a userdata, a channel, an image).
+    #[test]
+    fn a_tell_crosses_and_comes_back_the_same_command() {
+        let t = split_tell(MainCommmand::DozeAnswer(true)).ok().unwrap();
+        let wire = serde_json::to_vec(&t).unwrap();
+        let back = build_tell(serde_json::from_slice(&wire).unwrap());
+        assert!(matches!(back, MainCommmand::DozeAnswer(true)));
+        assert!(matches!(build_tell(Tell::AppClose), MainCommmand::AppClose));
+        assert!(split_tell(MainCommmand::Reload()).is_err());
+    }
+
     #[test]
     fn non_asks_come_back_untouched() {
         assert!(split(MainCommmand::AppDoze).is_err());

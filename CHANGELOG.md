@@ -1,5 +1,7 @@
 ## UNRELEASED
 
+- **The tools run on the web.** On a cross-origin isolated page the studio build opens edit-chor, image-chor and the other tools over the cart (each in a worker of its own), with the cart's files held in memory: edit-chor reads and saves them, its save swaps the changed functions in, a reload runs what was saved, and every write is a `file` event on `<petrichor-64>` for the page to keep
+- `mod(name, data)` no longer hangs the web worker the first time a name is used
 - **On the web, natives that wait for the engine's answer get one** on a cross-origin isolated page (COOP/COEP, as `chor -w` serves): `attr()`, `chip()`, `mon()`, `hit.all/cell/grid`, `read`, `glb(path)` and the tools' `app.*` calls. They read nil there before. The worker waits on a SharedArrayBuffer the page answers in
 - **The web build runs under any path, and a page drives it with the engine's own commands.** `<petrichor-64>` loads the worker, synth worklet and synth wasm from beside its module, so a site can serve the engine from `/engine/studio/`. `el.command(line)` runs a console line as if typed. `reload` on the web fetches the cart again and rebuilds the VM (it read a folder that isn't there). `new <name>` on the web fires a `new` event for the page to make the app, as petrichor64.app's `/new` does
 - Typing a built-in console command on the web no longer panics ("No bundles loaded!")

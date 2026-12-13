@@ -142,12 +142,18 @@ pub fn scrub_path(dir: &str, path: &str) -> Result<PathBuf, P64Error> {
 
 /** Load file contents as utf8 string, file path cannot go higher than dir */
 pub fn get_file_string_scrubbed(dir: &str, path: &str) -> Result<String, P64Error> {
+    #[cfg(target_arch = "wasm32")]
+    return String::from_utf8(web::read(dir, path)?).map_err(|_| P64Error::IoUtf8Error);
+    #[allow(unreachable_code)]
     let p = scrub_path(dir, path)?;
     get_file_string_from_path(p)
 }
 
 /** Write file with utf-8 string as contents, file path cannot go higher than dir */
 pub fn write_file_string_scrubbed(dir: &str, path: &str, contents: &str) -> Result<(), P64Error> {
+    #[cfg(target_arch = "wasm32")]
+    return web::write(dir, path, contents.as_bytes());
+    #[allow(unreachable_code)]
     let p = scrub_path(dir, path)?;
     write_file_string(p, contents)
 }
@@ -155,6 +161,9 @@ pub fn write_file_string_scrubbed(dir: &str, path: &str, contents: &str) -> Resu
 /** Load a file's bytes, file path cannot go higher than dir. A missing file is an
 error here, not an empty buffer, so a reader can tell "absent" from "empty". */
 pub fn get_file_buffer_scrubbed(dir: &str, path: &str) -> Result<Vec<u8>, P64Error> {
+    #[cfg(target_arch = "wasm32")]
+    return web::read(dir, path);
+    #[allow(unreachable_code)]
     let p = scrub_path(dir, path)?;
     std::fs::read(p).map_err(P64Error::IoError)
 }
@@ -163,6 +172,9 @@ pub fn get_file_buffer_scrubbed(dir: &str, path: &str) -> Result<Vec<u8>, P64Err
 writing `exports/thing.glb` shouldn't need the folder made by hand). File path
 cannot go higher than dir. */
 pub fn write_file_bytes_scrubbed(dir: &str, path: &str, contents: &[u8]) -> Result<(), P64Error> {
+    #[cfg(target_arch = "wasm32")]
+    return web::write(dir, path, contents);
+    #[allow(unreachable_code)]
     let p = scrub_path(dir, path)?;
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent).map_err(P64Error::IoError)?;
@@ -178,6 +190,9 @@ pub fn write_file_bytes_scrubbed(dir: &str, path: &str, contents: &[u8]) -> Resu
 /// escape [`scrub_path`] exists to close. Dotfiles are skipped too — `.git` in a
 /// game folder is noise an editor shouldn't offer to edit.
 pub fn list_files_scrubbed(dir: &str) -> Result<Vec<String>, P64Error> {
+    #[cfg(target_arch = "wasm32")]
+    return web::list(dir);
+    #[allow(unreachable_code)]
     let root = PathBuf::new().join(dir);
     let mut out = vec![];
     // Depth is bounded because a game folder is shallow by nature, and because
@@ -209,6 +224,84 @@ pub fn list_files_scrubbed(dir: &str) -> Result<Vec<String>, P64Error> {
     }
     out.sort();
     Ok(out)
+}
+
+/// The cart's files on the web, where there's no folder: what the page served
+/// it as, unzipped, by the name its bundle has (`web_mount`). The scrubbed
+/// file functions read and write here instead, and each write is kept for
+/// the page to persist (`web_take_writes`, `Request::File`).
+#[cfg(target_arch = "wasm32")]
+pub mod web {
+    use super::{scrub_path, P64Error};
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, HashMap};
+
+    thread_local! {
+        static FILES: RefCell<HashMap<String, BTreeMap<String, Vec<u8>>>> =
+            RefCell::new(HashMap::new());
+        static WRITES: RefCell<Vec<(String, Option<Vec<u8>>)>> = RefCell::new(Vec::new());
+    }
+
+    /// The same checks as on disk, and one spelling of the path.
+    fn key(dir: &str, path: &str) -> Result<String, P64Error> {
+        scrub_path(dir, path)?;
+        Ok(path
+            .split(['/', '\\'])
+            .filter(|c| !c.is_empty() && *c != ".")
+            .collect::<Vec<_>>()
+            .join("/"))
+    }
+
+    /// Mount a cart's files (`scripts/main.lua`, ...) as folder `dir`.
+    pub fn mount(dir: &str, files: Vec<(String, Vec<u8>)>) {
+        let map = files
+            .into_iter()
+            .filter_map(|(p, b)| key(dir, &p).ok().map(|k| (k, b)))
+            .collect();
+        FILES.with(|f| f.borrow_mut().insert(dir.to_string(), map));
+    }
+
+    /// A mounted folder's files, if it is one.
+    pub fn files(dir: &str) -> Option<Vec<(String, Vec<u8>)>> {
+        FILES.with(|f| {
+            f.borrow()
+                .get(dir)
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        })
+    }
+
+    pub fn read(dir: &str, path: &str) -> Result<Vec<u8>, P64Error> {
+        let k = key(dir, path)?;
+        FILES
+            .with(|f| f.borrow().get(dir).and_then(|m| m.get(&k).cloned()))
+            .ok_or_else(|| P64Error::IoFileNotFound(k.into()))
+    }
+
+    pub fn write(dir: &str, path: &str, bytes: &[u8]) -> Result<(), P64Error> {
+        let k = key(dir, path)?;
+        FILES.with(|f| {
+            f.borrow_mut()
+                .entry(dir.to_string())
+                .or_default()
+                .insert(k.clone(), bytes.to_vec())
+        });
+        WRITES.with(|w| w.borrow_mut().push((k, Some(bytes.to_vec()))));
+        Ok(())
+    }
+
+    pub fn list(dir: &str) -> Result<Vec<String>, P64Error> {
+        Ok(FILES.with(|f| {
+            f.borrow()
+                .get(dir)
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default()
+        }))
+    }
+
+    /// The writes since the last call, oldest first: a path and its bytes.
+    pub fn take_writes() -> Vec<(String, Option<Vec<u8>>)> {
+        WRITES.with(|w| std::mem::take(&mut *w.borrow_mut()))
+    }
 }
 
 fn handle_zip_error(err: ZipError) -> P64Error {

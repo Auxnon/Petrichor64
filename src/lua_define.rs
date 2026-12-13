@@ -47,7 +47,20 @@ pub type SoundSender = ();
 
 pub type MainPacket = (u8, MainCommmand);
 
+#[cfg(not(target_arch = "wasm32"))]
 pub type LuaHandle = thread::JoinHandle<Result<(), String>>;
+/// On the web a bundle's VM is a worker (`web_vm.rs`), not a thread.
+#[cfg(target_arch = "wasm32")]
+pub type LuaHandle = ();
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// VMs started since main last looked (`LuaCore::start` on the web): the
+    /// bundle, whether it's a tool, and the other end of its `LuaTalk`
+    /// channel, which `web_vm` turns into a worker's messages.
+    pub(crate) static WEB_STARTED: std::cell::RefCell<Vec<(u8, bool, std::sync::mpsc::Receiver<LuaTalk>)>> =
+        std::cell::RefCell::new(Vec::new());
+}
 
 // pub enum LuaResponse {
 //     String(String),
@@ -89,6 +102,7 @@ pub enum LuaTalk {
 }
 
 /// What silt's function-only hot swap did with an edited script.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum SwapReply {
     /// Nothing runs differently (spacing, comments, moved lines).
     Same,
@@ -268,6 +282,18 @@ impl<'lt> LuaCore {
         // let tokio_thread = tokio::spawn(future)
         let (sender, receiver) = channel::<LuaTalk>();
         self.to_lua_tx = Some(sender);
+        // On the web the VM is a worker main drives (`web_vm.rs`): what's sent
+        // down this channel becomes its messages.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (
+                shared, resources, world_sender, pitcher, rig, debug, policy, host_inbox,
+            );
+            #[cfg(feature = "audio")]
+            let _ = singer;
+            WEB_STARTED.with(|v| v.borrow_mut().push((bundle_id, privileged, receiver)));
+            return;
+        }
 
         // tokio::task::spawn_blocking(move || {
 
@@ -539,7 +565,12 @@ impl<'lt> LuaCore {
             res
         });
 
-        thread_join
+        #[cfg(not(target_arch = "wasm32"))]
+        return thread_join;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = thread_join;
+        }
     }
 
     pub fn func(&self, func: &str) -> Result<LuaResponse, P64Error> {
@@ -729,7 +760,16 @@ impl<'lt> LuaCore {
 
     /** sends kill signal to this lua context thread */
     pub fn die(&self) -> Result<(), P64Error> {
-        // let (tx, rx) =channel::<()>();
+        // The web's worker is ended by main (`web_vm`), which can't wait.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (tx, _rx) = sync_channel::<()>(1);
+            if let Some(ltx) = &self.to_lua_tx {
+                let _ = ltx.send(LuaTalk::Die(tx));
+            }
+            return Ok(());
+        }
+        #[allow(unreachable_code)]
         let (tx, rx) = sync_channel::<()>(0);
         // self.async_inject(&"_self_destruct".to_string(), None);
         if let Some(ltx) = &self.to_lua_tx {

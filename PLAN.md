@@ -905,44 +905,41 @@ web-player-build`: no `studio`) under the sandbox policy.
 For now the page has its own small editor (file list, textarea, uploads),
 because the tools can't run on the web yet.
 
-### TODO: the tools on the web
+### The tools on the web
 
-edit-chor, image-chor, model-chor and tile-chor need, in order:
+Working on a cross-origin isolated page (`chor -w` serves one), checked in
+headless Chrome: Ctrl+E, Ctrl+P and the strip open edit-chor and image-chor
+over the cart, edit-chor lists and reads the cart's scripts, and its save
+(`app.swap`) swaps in the cart's worker.
 
-1. **One VM worker per bundle.** The web host runs only the cart's worker
-   (bundle 0) and builds it unprivileged (`worker.rs`, "overlays are a
-   native-only tool for now"). Overlays need their own workers, marked
-   privileged when the engine loads them from `builtin`, with `VmToHost`
-   routed by bundle id (entities, gui layers, sleep and wake, input owner).
-2. **Answers for the `app.*` calls.** The tools call them as plain functions
-   (`app.read`, `app.files`, `app.swap`, `app.tool`, `app.ents`, `app.mesh`,
-   ...), and on native each waits on a `sync_channel` reply. A worker can't
-   wait on a `postMessage`. Two ways:
-   - wasm-ultra (SharedArrayBuffer + `Atomics.wait`): the worker blocks on a
-     reply slot main fills, so the natives stay synchronous and the tools
-     don't change. Needs COOP/COEP on /edit (the site can send them; /play
-     can stay a plain build).
-   - Mirror what's read (files, entities) into each tool's worker, like
-     `texture::Mirror`, and make writes fire-and-forget. More protocol, and
-     calls like `app.tool` or `app.swap` that need main's answer still need
-     a reply path.
-   The first is less code and keeps native and web the same: start there.
-   **Done** (`src/ask.rs`, see CLAUDE.md): every command with a reply that
-   can cross is answered through a SharedArrayBuffer on an isolated page,
-   for carts too (`attr()`, `chip()`, `hit.all()` read nil on the web
-   before). The site needs COOP/COEP on /edit for it.
-3. **A file layer behind `overlay_files` / `cart_files_dir`.** On the web,
-   the cart's files held in memory on main (from the zip), reads served from
-   there, and each write a `Request::Write { path, bytes }` (and `Remove`) the
-   host persists: the site PUTs it to `/api/edit/<id>/file/<path>`. Native
-   keeps writing the folder. Then `reload` on the web reloads from that
-   memory instead of fetching again.
-4. **`app.swap`** (edit-chor's save) on the web: the swap runs in the cart's
-   worker (`LuaTalk::Swap` → a `HostToVm` message) after the file layer
-   writes the file.
+1. **One VM worker per bundle** (`web_vm.rs`). On the web `LuaCore::start`
+   hands its `LuaTalk` channel to `Core::pump_web_vms`, which starts a worker,
+   builds its VM (privileged for a tool) and posts each `LuaTalk` as the
+   worker message that means the same; what comes back is applied under the
+   bundle's id. Each bundle's entity ids start in a range of their own. The
+   cart is bundle 0 on main too (closed Lua line, still driven by the web
+   host), so `edit_target`, pause, input ownership and sleep work as natively.
+2. **Answers for the `app.*` calls**: `ask.rs` (see CLAUDE.md). Commands main
+   acts on without answering go as `ask::Tell`.
+3. **A file layer** (`file_util::web`): the cart's files mounted in memory
+   under its bundle's name; the scrubbed file functions read and write there,
+   and each write is a `Request::File`, a `file` event on the element for the
+   page to keep. A reload runs from these files (`wasm_bundle_from_files`)
+   rather than fetching the cart again.
+4. **`app.swap`**: `HostToVm::Swap` to the cart's worker, answered by
+   `VmToHost::Swapped` and finished by `Core::swap_done`, as natively.
 
-Once those are in, the page's editor can go: /edit is the engine and the
-tools, the same as desktop.
+TODO:
+- After a reload (Ctrl+R) edit-chor's gui stays but its main pane is gone;
+  natively it survives. Unknown yet why.
+- image-chor's panel draws mirrored over a cart that never set a camera
+  (seen once; not checked natively).
+- Saving a texture (`app.save`, `app.png`, `app.newtex`) records an absolute
+  path and writes it with `std::fs`: route those through the file layer.
+- `app.chnk` (`AppWorld` hands over a channel) and a tile read in a tool's
+  worker don't work: the worker's world answers nothing mid-call.
+- The site: listen for `file` events in /edit and PUT them, send COOP/COEP
+  on /edit, and drop the page editor.
 
 ## `chor -t` and the embedded TUI build
 

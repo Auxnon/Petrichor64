@@ -379,6 +379,14 @@ pub enum Request {
     /// web): the host makes one however it keeps apps, and opens it. `name`
     /// may be empty.
     New(String),
+    /// A file of the app written where apps aren't folders the engine can
+    /// write (the web, `file_util::web`): the host keeps it however it keeps
+    /// the app's files. `data` None: removed. `path` is relative to the app
+    /// (`scripts/main.lua`).
+    File {
+        path: String,
+        data: Option<Vec<u8>>,
+    },
 }
 
 /// Which pointer button, as `mus()` numbers them.

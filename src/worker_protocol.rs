@@ -34,6 +34,20 @@ pub enum HostToVm {
         /// registers. Missing (an older main) means open, as before.
         #[serde(default)]
         policy: crate::host::Policy,
+        /// An engine-marked overlay (a tool): its VM gets the `app.*` table.
+        #[serde(default)]
+        privileged: bool,
+    },
+    /// An overlay's `doze(now)` global (`LuaTalk::Doze`): put away by its key.
+    Doze(bool),
+    /// An overlay's `close()` global (`LuaTalk::Close`): the app is being left.
+    Close,
+    /// `app.swap`'s swap in the cart's VM (`LuaTalk::Swap`): chunk name, the
+    /// source it runs, the new source. Answered by `VmToHost::Swapped`.
+    Swap {
+        name: String,
+        old: String,
+        new: String,
     },
     /// A host → cart message for the cart's `host.recv()` (`Core::host_post`).
     Host(String),
@@ -201,6 +215,10 @@ pub enum VmToHost {
     /// `.0`. The worker is blocked until main writes the answer into the
     /// reply buffer, so this is always the last message of its batch.
     Ask(u8, crate::ask::Ask),
+    /// A command main acts on with no answer (`ask::Tell`), from bundle `.0`.
+    Tell(u8, crate::ask::Tell),
+    /// What `HostToVm::Swap` did.
+    Swapped(crate::lua_define::SwapReply),
 }
 
 impl VmToHost {

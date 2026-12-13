@@ -3050,9 +3050,14 @@ function dimg(path, max) end"
                 let low = asset.to_lowercase();
                 if tile_named.borrow_mut().insert(low.clone()) {
                     let (mtx, mrx) = sync_channel::<TileResponse>(1);
+                    // On the web the worker's world reads its line only after
+                    // this call returns: waiting would never end.
+                    #[cfg(not(target_arch = "wasm32"))]
                     if tiles.send((TileCommand::MapModel(low), mtx)).is_ok() {
                         let _ = mrx.recv();
                     }
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = (tiles.send((TileCommand::MapModel(low), mtx)), mrx);
                 }
 
                 if let Some(built) = mesh_from_table(&t, vm, mc) {
@@ -6022,15 +6027,26 @@ async fn async_load_app(
 pub fn reload(core: &mut Core, bundle_id: u8) {
     // The web has no folder to read the cart from again: its host fetches the
     // cart again and rebuilds the VM from it (`App::about_to_wait`).
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = bundle_id;
-        core.web_reload = true;
-        return;
-    }
     // The VM is about to run the files as they are on disk again, so what
     // `app.swap` remembered it running is no longer true.
     core.live_src.retain(|k, _| k.0 != bundle_id);
+    // On the web the cart's VM is the host's worker: the bundle's content is
+    // dropped here as natively, and the host rebuilds the VM from the cart's
+    // files (`App::about_to_wait`, `file_util::web`).
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = bundle_id;
+        soft_reset(core, 0);
+        core.web_reload = true;
+        for id in core.bundle_manager.overlays() {
+            if !core.bundle_manager.is_asleep(id) {
+                if let Some(b) = core.bundle_manager.bundles.get(&id) {
+                    let _ = b.lua.call_named("wake".to_string(), vec!["reload".into()]);
+                }
+            }
+        }
+        return;
+    }
     if soft_reset(core, bundle_id) {
         println!("reload from current bundle");
         block_on(load_app_and_log(core, None, None, Some(bundle_id), None));

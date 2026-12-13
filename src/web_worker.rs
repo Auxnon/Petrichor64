@@ -32,6 +32,13 @@ pub struct WorkerHandle {
     _onmessage: Closure<dyn FnMut(web_sys::MessageEvent)>,
 }
 
+/// A worker whose handle is gone has nothing left to say to anyone.
+impl Drop for WorkerHandle {
+    fn drop(&mut self) {
+        self.worker.terminate();
+    }
+}
+
 impl WorkerHandle {
     /// Spawn the module worker at `url` (e.g. "/worker.js").
     pub fn spawn(url: &str) -> Result<Self, JsValue> {

@@ -131,7 +131,7 @@ impl Outbox {
     /// What the VM has sent, as messages for main, into `out`. A finished
     /// loop is kept in `loops` for `dispatch`, which reads its rasters.
     fn drain(&mut self, out: &mut Vec<VmToHost>) {
-        while let Ok((_bundle, cmd)) = self.catcher.try_recv() {
+        while let Ok((bundle, cmd)) = self.catcher.try_recv() {
             if !cmd.allowed_by(&self.policy) {
                 continue;
             }
@@ -145,11 +145,14 @@ impl Outbox {
                     self.entities.push(wrapper);
                 }
                 crate::command::MainCommmand::LoopComplete(m) => self.loops.push(m),
-                other => {
-                    if let Some(v) = main_command_to_host(other) {
-                        out.push(v);
+                other => match crate::ask::split_tell(other) {
+                    Ok(tell) => out.push(VmToHost::Tell(bundle, tell)),
+                    Err(other) => {
+                        if let Some(v) = main_command_to_host(other) {
+                            out.push(v);
+                        }
                     }
-                }
+                },
             }
         }
     }
@@ -237,9 +240,10 @@ pub fn worker_receive(msg: JsValue) -> JsValue {
                 width,
                 height,
                 policy,
+                privileged,
             } => {
                 crate::command::reset_vm_presets();
-                match build_worker_vm(bundle_id, width, height, policy) {
+                match build_worker_vm(bundle_id, width, height, policy, privileged) {
                     Ok(vm) => {
                         *slot = Some(vm);
                         web_sys::console::log_1(
@@ -353,6 +357,7 @@ fn dispatch(worker: &mut WorkerVm, msg: HostToVm) -> (Vec<VmToHost>, Vec<u8>) {
     // closed channel (the reply itself is unused on wasm — it returns via
     // postMessage). Must outlive `talk`, hence a fn-scope binding.
     let mut _load_rx = None;
+    let mut swap_rx: Option<Receiver<crate::lua_define::SwapReply>> = None;
     let talk: Option<LuaTalk> = match msg {
         HostToVm::Loop {
             keys,
@@ -403,6 +408,13 @@ fn dispatch(worker: &mut WorkerVm, msg: HostToVm) -> (Vec<VmToHost>, Vec<u8>) {
             Some(LuaTalk::Resize(w, h))
         }
         HostToVm::Drop(s) => Some(LuaTalk::Drop(s)),
+        HostToVm::Doze(now) => Some(LuaTalk::Doze(now)),
+        HostToVm::Close => Some(LuaTalk::Close),
+        HostToVm::Swap { name, old, new } => {
+            let (tx, rx) = sync_channel(1);
+            swap_rx = Some(rx);
+            Some(LuaTalk::Swap(Box::new((name, old, new)), tx))
+        }
         // Main drops these under a policy with no host channel already; so does
         // the worker, whose VM has no `host` then either.
         HostToVm::Call(k, v) if policy.host_messages => Some(LuaTalk::Call(k, v)),
@@ -444,6 +456,9 @@ fn dispatch(worker: &mut WorkerVm, msg: HostToVm) -> (Vec<VmToHost>, Vec<u8>) {
 
     // VM→host commands → serializable messages for the main thread.
     let mut out = Vec::new();
+    if let Some(reply) = swap_rx.and_then(|rx| rx.try_recv().ok()) {
+        out.push(VmToHost::Swapped(reply));
+    }
     let mut ob = outbox.borrow_mut();
     ob.drain(&mut out);
     for m in std::mem::take(&mut ob.loops) {
@@ -623,6 +638,7 @@ fn build_worker_vm(
     width: u32,
     height: u32,
     policy: crate::host::Policy,
+    privileged: bool,
 ) -> Result<WorkerVm, P64Error> {
     let size = [width.max(1), height.max(1)];
 
@@ -650,7 +666,9 @@ fn build_worker_vm(
     let (world_tx, world_rx) = channel::<(TileCommand, SyncSender<TileResponse>)>();
     #[cfg(feature = "audio")]
     let (audio_tx, audio_rx) = channel::<crate::sound::SoundCommand>();
-    let ent_counter = Rc::new(Mutex::new(2u64));
+    // Each bundle's VM is its own worker, all feeding one entity table on
+    // main: a bundle's ids start in a range of their own.
+    let ent_counter = Rc::new(Mutex::new(((bundle_id as u64) << 40) + 2));
     let pads = Rc::new(RefCell::new(Pad::new()));
     let shared = SharedPool::new();
     let host_inbox = crate::host::HostInbox::default();
@@ -695,9 +713,9 @@ fn build_worker_vm(
             vm,
             mc,
             bundle_id,
-            // Never privileged: overlays are a native-only tool for now. The `app.*`
-            // table edits files on disk, and a browser worker has no disk to edit.
-            false,
+            // A tool's VM (`HostToVm::Init`'s `privileged`) gets the `app.*`
+            // table, answered by main through the ask buffer (ask.rs).
+            privileged,
             &policy,
             host_inbox.clone(),
             pitcher.clone(),

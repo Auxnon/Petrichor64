@@ -242,9 +242,36 @@ So the natives and main's handlers are the native ones.
   hands the answer over before the native reads it, on one thread.
 - Only a cross-origin isolated page (COOP/COEP) can share the buffer. Without
   one every ask reads nil, which is what these natives always did on the web.
+- Commands main acts on without answering, that have no `VmToHost` of their
+  own (`app.close`, `app.pause`, the doze and close answers...), go as
+  `ask::Tell` (`tells!`).
+- A native must never wait on a reply the worker itself gives later: the
+  worker's world reads its line only after the Lua call (that's why `mod`
+  doesn't wait for `MapModel` on wasm).
 - Left out, as they can't cross: `GetImg` (the worker has `texture::Mirror`),
   `SetImg`, `HitPair` (userdata), `AppWorld` (a channel), `Make` (sent as
   `VmToHost::Make`), `GlbWrite`, the mic.
+
+## The tools on the web (`web_vm.rs`, `file_util::web`)
+
+On wasm `LuaCore::start` doesn't spawn a thread: it leaves its `LuaTalk`
+channel in `lua_define::WEB_STARTED`, and `Core::pump_web_vms` (each tick,
+before `update`) gives the bundle a worker and posts each `LuaTalk` as the
+`HostToVm` that means the same. So a tool loads through `async_load_app` and
+sleeps, wakes and closes through the native bundle code. Worker messages are
+applied by bundle id (`Core::apply_vm_message(id, ..)`), so anything new there
+must use the id, not 0. The cart is bundle 0 on main as well, with a closed Lua
+line: its worker is still the web host's (`App` in lib.rs), which posts its
+loop and holds it while a tool pauses the app or has the input.
+
+The cart's files are mounted in memory (`file_util::web::mount`, by the bundle
+0 name); every `*_scrubbed` file function uses them on wasm, and writes become
+`Request::File`. `root::app_folder` is how a handler asks whether the edited
+app's files can be written (a folder natively, mounted on the web): don't
+check `is_dir()` directly. `app.swap` on the web is asynchronous
+(`Core::web_swap`, `HostToVm::Swap`, `swap_done`); `reload` there drops bundle
+0 by `soft_reset` and the host rebuilds the VM from the mounted files. See
+PLAN.md, "The tools on the web", for what's left.
 
 ## The gear and command strip (`src/strip.rs`, `src/droid.rs`)
 

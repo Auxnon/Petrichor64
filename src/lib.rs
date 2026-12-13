@@ -25,6 +25,8 @@ use root::Core;
 use types::GlobalMap;
 
 mod ask;
+#[cfg(all(feature = "headed", target_arch = "wasm32"))]
+mod web_vm;
 mod asset;
 mod builtin;
 mod chnk;
@@ -526,6 +528,26 @@ impl App {
                     } else if let Some(win) = web_sys::window() {
                         let q = js_sys::encode_uri_component(&_name);
                         let _ = win.location().assign(&format!("/new?name={}", q));
+                    }
+                }
+                // A file the tools wrote, on the web: a `file` event on the
+                // element, `detail` `{path, data}` (a Uint8Array, or null
+                // for removed), for its page to keep.
+                Request::File { path: _path, data: _data } => {
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(root) = self.web.root.as_ref() {
+                        let detail = js_sys::Object::new();
+                        let _ = js_sys::Reflect::set(&detail, &"path".into(), &_path.as_str().into());
+                        let data: wasm_bindgen::JsValue = match &_data {
+                            Some(b) => js_sys::Uint8Array::from(b.as_slice()).into(),
+                            None => wasm_bindgen::JsValue::NULL,
+                        };
+                        let _ = js_sys::Reflect::set(&detail, &"data".into(), &data);
+                        let init = web_sys::CustomEventInit::new();
+                        init.set_detail(&detail);
+                        if let Ok(e) = web_sys::CustomEvent::new_with_event_init_dict("file", &init) {
+                            let _ = root.dispatch_event(&e);
+                        }
                     }
                 }
                 Request::Open => {
@@ -1191,6 +1213,8 @@ impl ApplicationHandler for App {
         {
             use crate::worker_protocol::HostToVm;
             if self.worker.is_none() {
+                // the tools' workers (web_vm.rs) are the same script
+                crate::web_vm::set_worker_url(&self.web.worker);
                 match crate::web_worker::WorkerHandle::spawn(&self.web.worker) {
                     Ok(w) => {
                         ::log::info!("petrichor64: VM worker spawned");
@@ -1242,24 +1266,29 @@ impl ApplicationHandler for App {
             // again and the worker's VM rebuilt from it (a second Init
             // replaces it, and the worker keeps its sound lane).
             if self.inst.as_ref().is_some_and(|i| i.core.web_reload) {
+                // `command::reload` dropped the cart's textures, models,
+                // entities and tiles (`soft_reset`), and kept the tools'.
                 if let Some(core) = self.inst.as_mut().map(|i| &mut i.core) {
                     core.web_reload = false;
-                    core.tex_manager.reset();
-                    core.model_manager.reset();
-                    core.ent_manager.reset();
-                    core.world.destroy(0);
-                    core.global.clean();
                 }
                 self.worker_inited = false;
                 self.skeletons_sent = 0;
                 *self.pending_bundle.borrow_mut() = None;
-                let pending_bundle = self.pending_bundle.clone();
-                let cart = self.web.cart.clone();
-                wasm_bindgen_futures::spawn_local(async move {
-                    if let Some(bundle) = load_wasm_bundle(WEB_DEFAULT_CART, cart.as_deref()).await {
-                        *pending_bundle.borrow_mut() = Some(bundle);
-                    }
-                });
+                // The cart's files as the tools left them, else fetched again.
+                let name = self.web.cart.clone().unwrap_or("game".into());
+                if let Some(files) = crate::file_util::web::files(&name) {
+                    *self.pending_bundle.borrow_mut() = Some(wasm_bundle_from_files(files));
+                } else {
+                    let pending_bundle = self.pending_bundle.clone();
+                    let cart = self.web.cart.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        if let Some(bundle) =
+                            load_wasm_bundle(WEB_DEFAULT_CART, cart.as_deref()).await
+                        {
+                            *pending_bundle.borrow_mut() = Some(bundle);
+                        }
+                    });
+                }
             }
 
             let mut drained: Vec<crate::worker_protocol::VmToHost> = Vec::new();
@@ -1284,6 +1313,17 @@ impl ApplicationHandler for App {
                                 // mapper); the worker owns the tile data and syncs
                                 // chunks here.
                                 core.world.init_local(0);
+                                // The cart is bundle 0 on main too, so the tools
+                                // have an app to edit (`edit_target`) and their
+                                // bookkeeping (pause, input, sleep) has it. Its
+                                // VM is this host's worker, so the bundle's own
+                                // Lua line stays closed.
+                                let name = self.web.cart.clone().unwrap_or("game".into());
+                                if !core.bundle_manager.bundles.contains_key(&0) {
+                                    core.bundle_manager.make_bundle(Some(&name), None, Some(&name));
+                                }
+                                // Its folder, for the tools (`app.read`, ...).
+                                crate::file_util::web::mount(&name, bundle.files.clone());
                                 // A game is starting: close the boot console, as
                                 // the native auto-load path does.
                                 core.global.console = false;
@@ -1318,6 +1358,7 @@ impl ApplicationHandler for App {
                                     .map(|i| &i.core)
                                     .map(|c| c.policy.clone())
                                     .unwrap_or_default(),
+                                privileged: false,
                             });
                             self.worker_gui_size = size;
                             // Skeletons from the models just loaded, before main()
@@ -1448,6 +1489,12 @@ impl ApplicationHandler for App {
                         if !new_skeletons.is_empty() {
                             w.post(&HostToVm::Skeletons(new_skeletons));
                         }
+                        // `app.swap`'s swap, ahead of the next loop.
+                        if let Some((name, old, new)) =
+                            self.inst.as_mut().and_then(|i| i.core.web_swap.take())
+                        {
+                            w.post(&HostToVm::Swap { name, old, new });
+                        }
                         // The element's `post()`s since the last loop.
                         let posted: Vec<String> = self.web.inbox.borrow_mut().drain(..).collect();
                         if let Some(i) = self.inst.as_mut() {
@@ -1497,7 +1544,16 @@ impl ApplicationHandler for App {
                             .inst
                             .as_ref()
                             .is_some_and(|i| i.core.web_ask.is_some());
-                        if asking {
+                        // As `BundleManager::call_loop` does for every other
+                        // bundle: no loop while a tool holds the app paused, and
+                        // a neutral one while a tool has the input.
+                        let (held, owned) = self.inst.as_ref().map_or((false, false), |i| {
+                            let bm = &i.core.bundle_manager;
+                            let held = bm.bundles.get(&0).is_some_and(|b| b.paused || b.asleep);
+                            (held, bm.bundles.contains_key(&0) && bm.input_owner() != 0)
+                        });
+                        let console_open = console_open || owned;
+                        if asking || held {
                         } else if console_open {
                             w.post(&HostToVm::Loop {
                                 keys: vec![0u8; 256],
@@ -1515,7 +1571,9 @@ impl ApplicationHandler for App {
             }
             for m in drained {
                 if let Some(core) = self.inst.as_mut().map(|i| &mut i.core) {
-                    core.apply_vm_message(m);
+                    if let Some(poll) = core.apply_vm_message(0, m) {
+                        core.web_ask = Some(poll);
+                    }
                 }
             }
             // cart -> host: a `message` event on the element per `host.send`.
@@ -1904,6 +1962,9 @@ struct WasmBundle {
     sounds: Vec<(String, Vec<u8>)>,
     /// glb/gltf models, by file name (the model manager stems it).
     models: Vec<(String, Vec<u8>)>,
+    /// Every file, by its path in the cart (`scripts/main.lua`): the tools
+    /// read and write these (`file_util::web`).
+    files: Vec<(String, Vec<u8>)>,
 }
 
 /// Fetch a URL's bytes, or None on any failure (missing file, network error).
@@ -1974,6 +2035,12 @@ async fn load_wasm_bundle(embedded: &'static [u8], cart: Option<&str>) -> Option
     .await
     .ok()?;
 
+    Some(wasm_bundle_from_map(&map))
+}
+
+/// Sort a cart's unzipped files into what the web host routes where.
+#[cfg(target_arch = "wasm32")]
+fn wasm_bundle_from_map(map: &std::collections::HashMap<&str, Vec<(String, Vec<u8>)>>) -> WasmBundle {
     let stem = |n: &str| {
         std::path::Path::new(n)
             .file_stem()
@@ -2020,12 +2087,44 @@ async fn load_wasm_bundle(embedded: &'static [u8], cart: Option<&str>) -> Option
                 .collect()
         })
         .unwrap_or_default();
-    Some(WasmBundle {
+    let files = map
+        .iter()
+        .flat_map(|(dir, v)| {
+            v.iter().map(move |(n, b)| {
+                // an entry is named by its path in the zip, which may start
+                // with the cart's folder (`mygame/scripts/main.lua`)
+                let n = n.replace('\\', "/");
+                let parts: Vec<&str> = n.split('/').collect();
+                let from = parts.iter().position(|p| p == dir).map_or(0, |i| i + 1);
+                (format!("{}/{}", dir, parts[from..].join("/")), b.clone())
+            })
+        })
+        .collect();
+    WasmBundle {
         scripts,
         textures,
         sounds,
         models,
-    })
+        files,
+    }
+}
+
+/// A cart from its files (`scripts/main.lua`, ...), as mounted on the web
+/// (`file_util::web`): what a reload runs, the tools' writes included.
+#[cfg(target_arch = "wasm32")]
+fn wasm_bundle_from_files(files: Vec<(String, Vec<u8>)>) -> WasmBundle {
+    let mut map: std::collections::HashMap<&str, Vec<(String, Vec<u8>)>> = Default::default();
+    for (path, bytes) in files {
+        let Some((dir, name)) = path.split_once('/') else { continue };
+        let dir = match dir {
+            "assets" => "assets",
+            "scripts" => "scripts",
+            "sounds" => "sounds",
+            _ => continue,
+        };
+        map.entry(dir).or_default().push((name.to_string(), bytes));
+    }
+    wasm_bundle_from_map(&map)
 }
 
 #[cfg(all(feature = "headed", target_arch = "wasm32"))]
@@ -3122,9 +3221,40 @@ impl Core {
         // The chunk name the loader gave this script, so call sites and error
         // messages keep naming the same file.
         let name = file.rsplit('/').next().unwrap_or(file).to_string();
+        // The cart's VM is the web host's worker, which can't be waited on:
+        // the swap goes to it, and `swap_done` answers when it's back.
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.web_swap = Some((name, old, contents.to_string()));
+            self.web_swap_key = Some((key, contents.to_string()));
+            return out("wait", "", vec![]);
+        }
+        #[allow(unreachable_code)]
         let res = match self.bundle_manager.bundles.get(&target) {
             Some(b) => b.lua.swap(name, old, contents.to_string()),
             None => return out("err", "the app is gone", vec![]),
+        };
+        self.swap_done(key, contents, res)
+    }
+
+    /// What a swap in the app's VM did, as `app.swap` says it.
+    pub(crate) fn swap_done(
+        &mut self,
+        key: (u8, String),
+        contents: &str,
+        res: Result<crate::lua_define::SwapReply, crate::error::P64Error>,
+    ) -> crate::command::SwapOut {
+        use crate::command::SwapOut;
+        let out = |kind, msg: &str, names| SwapOut {
+            kind,
+            msg: msg.to_string(),
+            names,
+        };
+        let target = key.0;
+        let root = |core: &mut Self, why: &str| {
+            core.world.hidden.retain(|h| h.0 != target);
+            crate::command::reload(core, target);
+            out("root", why, vec![])
         };
         use crate::lua_define::SwapReply;
         match res {
@@ -3162,18 +3292,15 @@ impl Core {
             .filter(|k| !k.contains(':'))
             .cloned()
             .collect();
-        let mut snd: Vec<String> =
-            std::fs::read_dir(crate::asset::resolve_app_path(&dir).join("sounds"))
-                .map(|rd| {
-                    rd.flatten()
-                        .filter_map(|e| {
-                            let p = e.path();
-                            (p.extension()? == "ogg")
-                                .then(|| p.file_stem()?.to_str().map(String::from))?
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+        let root = crate::root::app_folder(&dir).unwrap_or(dir.clone());
+        let mut snd: Vec<String> = crate::file_util::list_files_scrubbed(&root)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| {
+                let name = f.strip_prefix("sounds/")?.strip_suffix(".ogg")?;
+                (!name.contains('/')).then(|| name.to_string())
+            })
+            .collect();
         for l in [&mut tex, &mut models, &mut snd] {
             l.sort();
             l.dedup();
@@ -3409,9 +3536,11 @@ impl Core {
         {
             return Err(format!("{} is taken", name));
         }
-        let assets = crate::asset::resolve_app_path(&dir).join("assets");
+        let root = crate::root::app_folder(&dir).unwrap_or(dir.clone());
+        let assets = std::path::Path::new(&root).join("assets");
         for ext in ["png", "glb"] {
-            if assets.join(format!("{}.{}", name, ext)).exists() {
+            let file = format!("assets/{}.{}", name, ext);
+            if crate::file_util::get_file_buffer_scrubbed(&root, &file).is_ok() {
                 return Err(format!("assets/{}.{} exists", name, ext));
             }
         }
@@ -3727,10 +3856,16 @@ impl Core {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn apply_vm_message(&mut self, msg: crate::worker_protocol::VmToHost) {
+    /// What bundle `id`'s VM worker sent. An ask comes back as main's
+    /// half of it (`ask::build`): the caller answers the worker with it.
+    fn apply_vm_message(
+        &mut self,
+        id: u8,
+        msg: crate::worker_protocol::VmToHost,
+    ) -> Option<crate::ask::Poll> {
         use crate::worker_protocol::VmToHost;
         if !msg.allowed_by(&self.policy) {
-            return;
+            return None;
         }
         match msg {
             VmToHost::Spawn(lent) => {
@@ -3738,16 +3873,17 @@ impl Core {
                 self.ent_manager
                     .create_from_lua_ent(&self.tex_manager, &self.model_manager, lent);
             }
+            // Through the native handler: a camera is its bundle's, and an
+            // overlay's moves the view only while it drives it.
             VmToHost::Cam { pos, rot, ortho } => {
-                if let Some(p) = pos {
-                    self.global.cam_pos = glam::vec3(p[0], p[1], p[2]);
-                }
-                if let Some(o) = ortho {
-                    self.global.cam_ortho = o;
-                }
-                if let Some(r) = rot {
-                    self.global.simple_cam_rot = glam::vec2(r[0], r[1]);
-                }
+                let _ = self.pitcher.send((
+                    id,
+                    MainCommmand::Cam(
+                        pos.map(|p| glam::vec3(p[0], p[1], p[2])),
+                        rot.map(|r| glam::vec2(r[0], r[1])),
+                        ortho,
+                    ),
+                ));
             }
             VmToHost::Light {
                 dir,
@@ -3816,10 +3952,9 @@ impl Core {
                 uvs,
                 style,
             } => {
-                // The worker VM is always bundle 0 (see WorldSync below).
-                self.apply_model(0, &asset, textures, vecs, norms, inds, uvs, style);
+                self.apply_model(id, &asset, textures, vecs, norms, inds, uvs, style);
             }
-            VmToHost::Make(m) => self.apply_make(0, &m),
+            VmToHost::Make(m) => self.apply_make(id, &m),
             VmToHost::EntProps(lents) => {
                 // Replace each mirror wholesale. The worker never clears an
                 // entity's ASSET/TEX flags (nothing renders there), so the
@@ -3853,7 +3988,7 @@ impl Core {
                         &name,
                         img,
                         &mut self.world,
-                        0,
+                        id,
                         &mut self.loggy,
                     );
                     if !existed
@@ -3930,7 +4065,7 @@ impl Core {
                         chunks.into_iter().map(|c| c.into_chunk()).collect();
                     self.world.process_sync(
                         &self.gfx.device,
-                        0,
+                        id,
                         chunks,
                         dropped,
                         &self.model_manager,
@@ -3943,28 +4078,31 @@ impl Core {
                 #[cfg(feature = "headed")]
                 {
                     let uv = self.tex_manager.get_tex(&name);
-                    self.world.set_local_tex(0, name, index, uv);
+                    self.world.set_local_tex(id, name, index, uv);
                 }
             }
             VmToHost::Tileset(def) => {
                 #[cfg(feature = "headed")]
                 self.world
-                    .define_tileset(&self.gfx.device, 0, def, &self.model_manager);
+                    .define_tileset(&self.gfx.device, id, def, &self.model_manager);
             }
             VmToHost::Globals(table) => {
                 let table: Vec<(String, crate::types::ValueMap)> = table
                     .iter()
                     .map(|(k, v)| (k.clone(), crate::types::ValueMap::from(v)))
                     .collect();
-                self.apply_globals(0, &table);
+                self.apply_globals(id, &table);
             }
             VmToHost::Raster { sky, w, h, px } => {
                 #[cfg(feature = "headed")]
                 if let Some(img) = image::RgbaImage::from_raw(w, h, px) {
-                    self.gui.write_bundle_raster(0, sky, img, &self.gfx.queue);
+                    self.gui.write_bundle_raster(id, sky, img, &self.gfx.queue);
                 }
             }
             VmToHost::LoopComplete { .. } => {
+                // Its next loop may go (`BundleManager::call_loop`); the cart's
+                // are posted by the web host, which doesn't look.
+                self.completed_bundles.insert(id, true);
                 // Native rebuilds entity instance buffers when a LoopComplete
                 // arrives via the mpsc catcher; on wasm that signal comes through
                 // here instead, so rebuild them now or nothing 3D ever draws.
@@ -3997,12 +4135,25 @@ impl Core {
             }
             // The command again, with a sender of main's own, through
             // `update` like any other; the answer goes back after the tick.
-            VmToHost::Ask(id, ask) => {
+            VmToHost::Ask(from, ask) => {
                 let (cmd, poll) = crate::ask::build(ask);
-                let _ = self.pitcher.send((id, cmd));
-                self.web_ask = Some(poll);
+                let _ = self.pitcher.send((from, cmd));
+                return Some(poll);
+            }
+            VmToHost::Tell(from, tell) => {
+                let _ = self.pitcher.send((from, crate::ask::build_tell(tell)));
+            }
+            VmToHost::Swapped(reply) => {
+                if let Some((key, contents, tx)) = self.web_swap_wait.take() {
+                    let out = self.swap_done(key, &contents, Ok(reply));
+                    if out.kind == "err" {
+                        self.log(LogType::IoError, &format!("!!app.swap: {}", out.msg));
+                    }
+                    let _ = tx.send(out);
+                }
             }
         }
+        None
     }
 
     fn update(&mut self, catcher: &Receiver<MainPacket>) -> Option<UpdateOut> {
@@ -4743,6 +4894,13 @@ impl Core {
                 }
                 MainCommmand::AppSwap(file, contents, tx) => {
                     let out = self.app_swap(id, &file, &contents);
+                    #[cfg(target_arch = "wasm32")]
+                    if out.kind == "wait" {
+                        if let Some((key, contents)) = self.web_swap_key.take() {
+                            self.web_swap_wait = Some((key, contents, tx));
+                        }
+                        return;
+                    }
                     if out.kind == "err" {
                         self.log(LogType::IoError, &format!("!!app.swap: {}", out.msg));
                     }
@@ -4790,9 +4948,8 @@ impl Core {
                 }
                 MainCommmand::AppInfo(tx) => {
                     let out = self.overlay_edit_target(id).map(|(_, dir)| {
-                        let root = crate::asset::resolve_app_path(&dir);
                         crate::command::AppInfoOut {
-                            packed: !root.is_dir(),
+                            packed: crate::root::app_folder(&dir).is_none(),
                             dir,
                         }
                     });

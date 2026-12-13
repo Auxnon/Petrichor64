@@ -33,10 +33,16 @@
 //   el.command(line)  run a console line as if typed (`reload`, ...), so the
 //                 page drives the engine with the commands it already has.
 //                 Kept until the engine is up. Ignored under a policy with no
-//                 console. On the web `reload` fetches the cart again.
+//                 console. On the web `reload` runs the cart's files again as
+//                 the tools left them (fetched again if none are held).
 //   "new"         CustomEvent when `new <name>` is run: the web has no folder
 //                 to make, so the page makes the app (`detail` is the name,
 //                 maybe empty) and opens it.
+//   "file"        CustomEvent when a tool writes one of the cart's files (the
+//                 engine holds them in memory): `detail` is `{ path, data }`,
+//                 `data` a Uint8Array, or null for removed. Keep it however
+//                 the page keeps the app. The tools need a cross-origin
+//                 isolated page (COOP/COEP) to get their answers.
 //   "title"       CustomEvent when the cart asks for a window title (`detail`);
 //                 the element leaves document.title alone.
 //   "petrichor-gpu-lost" / "petrichor-gpu-restored"  plain Events (also on window).

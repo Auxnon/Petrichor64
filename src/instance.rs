@@ -380,6 +380,11 @@ impl Instance {
             core.global.mouse_grabbed_state = false;
         }
 
+        // The tools' VM workers on the web, ahead of what they sent going
+        // through `update`.
+        #[cfg(all(feature = "headed", target_arch = "wasm32"))]
+        core.pump_web_vms();
+
         // What the Lua threads sent. When a Lua loop completes, `update`
         // returns the freshly built entity batches for the renderer.
         if let Some(ib) = core.update(catcher) {
@@ -438,6 +443,13 @@ impl Instance {
             .call_loop(&mut core.completed_bundles, feed);
 
         self.bits_prev = self.bits.0;
+
+        // What the tools wrote into the cart's files on the web, for the host
+        // to keep.
+        #[cfg(target_arch = "wasm32")]
+        for (path, data) in crate::file_util::web::take_writes() {
+            core.requests.push(Request::File { path, data });
+        }
 
         core.gfx.flush_unsubmitted();
     }
