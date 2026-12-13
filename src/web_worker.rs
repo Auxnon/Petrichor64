@@ -105,11 +105,16 @@ impl WorkerHandle {
 
         worker.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
 
-        let isolated = js_sys::Reflect::get(&js_sys::global(), &"crossOriginIsolated".into())
+        // Only the ultra tier shares memory: the drop-in build must run from a
+        // CDN on a page that sends no isolation headers, so its asks read nil.
+        #[cfg(feature = "wasm-ultra")]
+        let ask_buf = js_sys::Reflect::get(&js_sys::global(), &"crossOriginIsolated".into())
             .ok()
             .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let ask_buf = isolated.then(|| js_sys::SharedArrayBuffer::new(ASK_BUF_BYTES));
+            .unwrap_or(false)
+            .then(|| js_sys::SharedArrayBuffer::new(ASK_BUF_BYTES));
+        #[cfg(not(feature = "wasm-ultra"))]
+        let ask_buf: Option<js_sys::SharedArrayBuffer> = None;
         if let Some(buf) = &ask_buf {
             let msg = js_sys::Object::new();
             let _ = js_sys::Reflect::set(&msg, &"kind".into(), &"ask-buffer".into());

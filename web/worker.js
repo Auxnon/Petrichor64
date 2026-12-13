@@ -17,7 +17,8 @@ import init, { worker_init, worker_receive, worker_ask_buffer } from "./Petricho
 let ready = false;
 const queue = [];
 // Where the main thread answers the VM's asks (src/ask.rs): a SharedArrayBuffer,
-// sent only by a cross-origin isolated page. Held until the wasm is up.
+// sent only by the wasm-ultra build on a cross-origin isolated page. Held until
+// the wasm is up.
 let askBuffer = null;
 
 // The key-to-sound latency probe (web/latency.js, on with the page's `?lat`).

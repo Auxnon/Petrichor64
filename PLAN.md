@@ -423,8 +423,9 @@ These are the natural contents of a "cold lane" if the transport is ever split.
    hand-managed arena, not Rust-level sharing. Lowest priority; samples load once.
 5. **Mic input ring** — same primitive, zero-copy capture.
 
-**wasm-ultra is currently 0 lines of code** (`grep -rn 'feature = "wasm-ultra"' src/`
-returns nothing) — the feature is declared and awaiting an implementation. The
+**wasm-ultra's only code so far is the ask buffer** (`web_worker.rs`: natives
+that wait on main get their answer, so the tools work; see "The tools on the
+web"). The shared entity buffer and the rest of this ladder are still to do. The
 worklet needs *nothing* from it: a separate wasm module with its own linear memory,
 unaffected by COOP/COEP. Ultra is an upgrade to the transport, not a prerequisite.
 
@@ -907,8 +908,8 @@ because the tools can't run on the web yet.
 
 ### The tools on the web
 
-Working on a cross-origin isolated page (`chor -w` serves one), checked in
-headless Chrome: Ctrl+E, Ctrl+P and the strip open edit-chor and image-chor
+Working in the `wasm-ultra` build on a cross-origin isolated page (`chor -w`
+sends the headers), checked in headless Chrome: Ctrl+E, Ctrl+P and the strip open edit-chor and image-chor
 over the cart, edit-chor lists and reads the cart's scripts, and its save
 (`app.swap`) swaps in the cart's worker.
 
@@ -938,8 +939,17 @@ TODO:
   path and writes it with `std::fs`: route those through the file layer.
 - `app.chnk` (`AppWorld` hands over a channel) and a tile read in a tool's
   worker don't work: the worker's world answers nothing mid-call.
-- The site: listen for `file` events in /edit and PUT them, send COOP/COEP
-  on /edit, and drop the page editor.
+- **The drop-in tier.** The default `wasm` build has to run from a CDN with
+  no isolation headers, so it has no shared buffer and the tools' asks read
+  nil there. It needs a transport that works without one. Candidates: run
+  a tool's VM on main (the asker then calls the handler directly; tools are
+  small, the cart stays in its worker), or a resumable native in silt (the
+  call pauses, the worker posts the ask and resumes on the answer; silt can
+  pause for GC debt but a native can't ask to yet). A service worker relay
+  isn't CDN-friendly: it must be served from the page's own origin.
+- The site: listen for `file` events in /edit and PUT them, serve /edit the
+  ultra build with COOP/COEP (until the drop-in tier answers), and drop the
+  page editor.
 
 ## `chor -t` and the embedded TUI build
 

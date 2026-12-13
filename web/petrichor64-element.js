@@ -41,8 +41,9 @@
 //   "file"        CustomEvent when a tool writes one of the cart's files (the
 //                 engine holds them in memory): `detail` is `{ path, data }`,
 //                 `data` a Uint8Array, or null for removed. Keep it however
-//                 the page keeps the app. The tools need a cross-origin
-//                 isolated page (COOP/COEP) to get their answers.
+//                 the page keeps the app. The tools need the wasm-ultra
+//                 build on a cross-origin isolated page (COOP/COEP) to get
+//                 their answers; the drop-in build opens them, reading nil.
 //   "title"       CustomEvent when the cart asks for a window title (`detail`);
 //                 the element leaves document.title alone.
 //   "petrichor-gpu-lost" / "petrichor-gpu-restored"  plain Events (also on window).

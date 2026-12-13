@@ -240,8 +240,11 @@ So the natives and main's handlers are the native ones.
   serde (a `&'static str` field takes `#[serde(with = "crate::ask::stat")]`),
   and its reply channel needs room for one (`sync_channel(1)`): the worker
   hands the answer over before the native reads it, on one thread.
-- Only a cross-origin isolated page (COOP/COEP) can share the buffer. Without
-  one every ask reads nil, which is what these natives always did on the web.
+- Only the `wasm-ultra` build makes the buffer (`web_worker.rs`), and only on
+  a cross-origin isolated page (COOP/COEP). The drop-in `wasm` build must run
+  from a CDN with no isolation headers, so it never shares memory: there every
+  ask reads nil, as these natives always did on the web. Making the drop-in
+  tier answer needs another transport (see PLAN.md, "The tools on the web").
 - Commands main acts on without answering, that have no `VmToHost` of their
   own (`app.close`, `app.pause`, the doze and close answers...), go as
   `ask::Tell` (`tells!`).

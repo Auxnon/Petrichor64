@@ -163,8 +163,8 @@ thread_local! {
     static ASK_BUF: RefCell<Option<js_sys::SharedArrayBuffer>> = RefCell::new(None);
 }
 
-/// The page's buffer main answers asks in. Only a cross-origin isolated page
-/// has one; without it every ask reads nil, as natives that wait on main
+/// The page's buffer main answers asks in. Only the wasm-ultra build on a
+/// cross-origin isolated page has one; without it every ask reads nil, as natives that wait on main
 /// always did on the web.
 #[wasm_bindgen]
 pub fn worker_ask_buffer(buf: js_sys::SharedArrayBuffer) {

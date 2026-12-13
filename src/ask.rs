@@ -14,8 +14,9 @@
 //! handlers are the native ones, unchanged.
 //!
 //! A command missing here still works natively; on the web its native reads
-//! nil, as before. A buffer needs a cross-origin isolated page (COOP/COEP):
-//! without one there's no `Pitcher` asker and every ask reads nil.
+//! nil, as before. Only the `wasm-ultra` build makes a buffer, and only on a
+//! cross-origin isolated page (COOP/COEP): the drop-in build has no `Pitcher`
+//! asker and every ask reads nil.
 use std::sync::mpsc::{sync_channel, SyncSender, TryRecvError};
 
 use serde::{Deserialize, Serialize};
