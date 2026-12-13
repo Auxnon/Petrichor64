@@ -242,14 +242,21 @@ pub mod web {
         static WRITES: RefCell<Vec<(String, Option<Vec<u8>>)>> = RefCell::new(Vec::new());
     }
 
-    /// The same checks as on disk, and one spelling of the path.
+    /// The same checks as on disk, and one spelling of the path. On wasm a
+    /// backslash is an ordinary character to `scrub_path`, so `a\..\b`
+    /// passes it as one name; split on both and refuse `..` here, or the
+    /// name goes out in a `file` event and a page's URL climbs out of the
+    /// app with it.
     fn key(dir: &str, path: &str) -> Result<String, P64Error> {
         scrub_path(dir, path)?;
-        Ok(path
+        let parts: Vec<&str> = path
             .split(['/', '\\'])
             .filter(|c| !c.is_empty() && *c != ".")
-            .collect::<Vec<_>>()
-            .join("/"))
+            .collect();
+        if parts.is_empty() || parts.iter().any(|c| *c == ".." || c.contains('\0')) {
+            return Err(P64Error::PermPathTraversal);
+        }
+        Ok(parts.join("/"))
     }
 
     /// Mount a cart's files (`scripts/main.lua`, ...) as folder `dir`.
