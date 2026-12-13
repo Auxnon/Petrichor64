@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 /// mesh and at most one image, so it can be rewritten without losing anything.
 pub const GENERATOR: &str = "Petrichor64 glb()";
 
-#[derive(Default, Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeshData {
     pub pos: Vec<[f32; 3]>,
     pub norm: Vec<[f32; 3]>,

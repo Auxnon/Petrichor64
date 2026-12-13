@@ -24,6 +24,7 @@ use pollster::block_on;
 use root::Core;
 use types::GlobalMap;
 
+mod ask;
 mod asset;
 mod builtin;
 mod chnk;
@@ -1489,7 +1490,15 @@ impl ApplicationHandler for App {
                             .as_ref()
                             .map(|i| &i.core)
                             .map_or(false, |c| c.global.console);
-                        if console_open {
+                        // A worker waiting on an ask can't run a loop: one
+                        // posted now would queue up behind it and run back to
+                        // back with the next.
+                        let asking = self
+                            .inst
+                            .as_ref()
+                            .is_some_and(|i| i.core.web_ask.is_some());
+                        if asking {
+                        } else if console_open {
                             w.post(&HostToVm::Loop {
                                 keys: vec![0u8; 256],
                                 analog: vec![0f32; crate::types::ANALOG_LEN],
@@ -1597,6 +1606,15 @@ impl ApplicationHandler for App {
 
             // One engine tick, then whatever it asked of the window.
             inst.tick();
+            // The worker waits on its ask's answer (`ask.rs`): the tick ran
+            // the command, so hand it over if it's there.
+            #[cfg(target_arch = "wasm32")]
+            if let Some(answer) = inst.core.web_ask.as_mut().and_then(|poll| poll()) {
+                inst.core.web_ask = None;
+                if let Some(w) = &self.worker {
+                    w.answer(answer.as_deref());
+                }
+            }
             self.grant(event_loop);
 
             // Request a GPU frame; rendering happens in RedrawRequested.
@@ -3976,6 +3994,13 @@ impl Core {
             }
             VmToHost::Call(k, v) => {
                 crate::host::push_capped(&mut self.host.calls_out, (k, v));
+            }
+            // The command again, with a sender of main's own, through
+            // `update` like any other; the answer goes back after the tick.
+            VmToHost::Ask(id, ask) => {
+                let (cmd, poll) = crate::ask::build(ask);
+                let _ = self.pitcher.send((id, cmd));
+                self.web_ask = Some(poll);
             }
         }
     }

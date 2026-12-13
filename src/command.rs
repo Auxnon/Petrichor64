@@ -749,7 +749,7 @@ pub fn init_lua_sys<'a, 'gc>(
     policy: &crate::host::Policy,
     // Host → cart messages for `host.recv` (shared with `Core`).
     host_inbox: crate::host::HostInbox,
-    main_pitcher: Sender<MainPacket>,
+    main_pitcher: Pitcher,
     world_sender: Sender<(TileCommand, SyncSender<TileResponse>)>,
     gui_in: Rc<RefCell<GuiMorsel>>,
     // main_rast: Rc<RefCell<LuaImg>>,
@@ -1527,7 +1527,7 @@ function reload() end"
                     Ok(Value::Nil)
                 }
                 _ => {
-                    let (tx, rx) = std::sync::mpsc::sync_channel::<GlobalMap>(0);
+                    let (tx, rx) = std::sync::mpsc::sync_channel::<GlobalMap>(1);
                     lua_err!(pitcher.send((bundle_id, MainCommmand::GetGlobal(tx))));
                     match rx.recv() {
                         Ok(arr) => {
@@ -1777,7 +1777,7 @@ function gour(on) end"
                     Ok(Value::Nil)
                 }
                 None => {
-                    let (tx, rx) = sync_channel::<u8>(0);
+                    let (tx, rx) = sync_channel::<u8>(1);
                     lua_err!(pitcher.send((bundle_id, MainCommmand::GetChip(tx))));
                     let name = match rx.recv().unwrap_or(0) {
                         1 => "r43",
@@ -1811,7 +1811,7 @@ function chip(code) end"
                     Ok(Value::Nil)
                 }
                 None => {
-                    let (tx, rx) = sync_channel::<u8>(0);
+                    let (tx, rx) = sync_channel::<u8>(1);
                     lua_err!(pitcher.send((bundle_id, MainCommmand::GetMonitor(tx))));
                     let name = match rx.recv().unwrap_or(0) {
                         1 => "slot",
@@ -1842,7 +1842,7 @@ function mon(code) end"
     lua_lib!(
         "all",
         move |vm, mc, _: ()| {
-            let (tx, rx) = sync_channel::<Vec<(u64, u64, f32, f32, f32, f32)>>(0);
+            let (tx, rx) = sync_channel::<Vec<(u64, u64, f32, f32, f32, f32)>>(1);
             lua_err!(pitcher.send((bundle_id, MainCommmand::HitAll(tx))));
             let hits = rx.recv().unwrap_or_default();
             let out: Vec<Value> = hits
@@ -1873,7 +1873,7 @@ function hit.all() end",
     lua_lib!(
         "cell",
         move |vm, mc, id: u64| {
-            let (tx, rx) = sync_channel::<Vec<(i32, i32, i32, f32, f32, f32, f32)>>(0);
+            let (tx, rx) = sync_channel::<Vec<(i32, i32, i32, f32, f32, f32, f32)>>(1);
             lua_err!(pitcher.send((bundle_id, MainCommmand::HitCell(id, tx))));
             let hits = rx.recv().unwrap_or_default();
             let out: Vec<Value> = hits
@@ -1908,7 +1908,7 @@ function hit.cell(id) end",
     lua_lib!(
         "grid",
         move |vm, mc, id: u64| {
-            let (tx, rx) = sync_channel::<Vec<(u64, i32, i32, i32, f32, f32, f32, f32)>>(0);
+            let (tx, rx) = sync_channel::<Vec<(u64, i32, i32, i32, f32, f32, f32, f32)>>(1);
             lua_err!(pitcher.send((bundle_id, MainCommmand::HitGrid(id, tx))));
             let hits = rx.recv().unwrap_or_default();
             let out: Vec<Value> = hits
@@ -2006,7 +2006,7 @@ function hit.ray(name, from, ...) end",
                 Some(w) => w,
                 None => return Err(context_err("hit.pair expects two entities")),
             };
-            let (tx, rx) = sync_channel::<Option<(f32, f32, f32, f32)>>(0);
+            let (tx, rx) = sync_channel::<Option<(f32, f32, f32, f32)>>(1);
             lua_err!(pitcher.send((bundle_id, MainCommmand::HitPair(a, b, tx))));
             match rx.recv() {
                 Ok(Some((nx, ny, nz, depth))) => {
@@ -2610,7 +2610,7 @@ function verb(channel, room, damp, wet) end"
             if !mic_on {
                 return Ok(Value::Bool(false)); // `audio: false`: never opens the mic
             }
-            let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(0);
+            let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
             // `None` id is a pure query (is a capture running?) and never opens
             // the microphone; `Some(id)` starts one.
             lua_err!(pitcher.send((
@@ -2642,7 +2642,7 @@ function mic(id, secs) end"
             if !mic_on && ch.is_some() {
                 return Ok(Value::Bool(false));
             }
-            let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(0);
+            let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
             lua_err!(pitcher.send((bundle_id, MainCommmand::MicLive(ch, tx))));
             Ok(Value::Bool(rx.recv().unwrap_or(false)))
         },
@@ -3374,7 +3374,7 @@ function unwrap(mesh, opts) end"
                 if y_up {
                     mesh.to_y_up();
                 }
-                let (tx, rx) = sync_channel::<bool>(0);
+                let (tx, rx) = sync_channel::<bool>(1);
                 lua_err!(pitcher.send((
                     bundle_id,
                     MainCommmand::GlbWrite(Box::new((path, mesh, texture)), tx)
@@ -3402,7 +3402,7 @@ function unwrap(mesh, opts) end"
                 if y_up {
                     mesh.to_y_up();
                 }
-                let (tx, rx) = sync_channel::<bool>(0);
+                let (tx, rx) = sync_channel::<bool>(1);
                 lua_err!(pitcher.send((
                     bundle_id,
                     MainCommmand::GlbWrite(Box::new((path, mesh, texture)), tx)
@@ -3410,7 +3410,7 @@ function unwrap(mesh, opts) end"
                 return Ok(Value::Bool(rx.recv().unwrap_or(false)));
             }
 
-            let (tx, rx) = sync_channel::<Option<crate::gltf_io::MeshData>>(0);
+            let (tx, rx) = sync_channel::<Option<crate::gltf_io::MeshData>>(1);
             lua_err!(pitcher.send((bundle_id, MainCommmand::GlbRead(path, tx))));
             let mut mesh = match rx.recv() {
                 Ok(Some(m)) => m,
@@ -3739,7 +3739,7 @@ function help() end"
         lua_lib!(
             "get",
             move |_, mc, file: String| {
-                let (tx, rx) = sync_channel::<Option<String>>(0);
+                let (tx, rx) = sync_channel::<Option<String>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::Read(file, tx))));
                 match rx.recv() {
                     Ok(o) => match o {
@@ -3760,7 +3760,7 @@ function get() end",
         lua_lib!(
             "set",
             move |_, _, (file, contents): (String, String)| {
-                let (tx, rx) = sync_channel::<bool>(0);
+                let (tx, rx) = sync_channel::<bool>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::Write(file, contents, tx))));
                 match rx.recv() {
                     Ok(o) => Ok(Value::Bool(o)),
@@ -3778,7 +3778,7 @@ function get() end",
         lua_lib!(
             "png",
             move |_, _, (texture, file): (String, String)| {
-                let (tx, rx) = sync_channel::<bool>(0);
+                let (tx, rx) = sync_channel::<bool>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::IoPng(texture, file, tx))));
                 Ok(Value::Bool(rx.recv().unwrap_or(false)))
             },
@@ -3795,7 +3795,7 @@ function io.png(texture, path) end",
         lua!(
             "snap",
             move |_, _, file: String| {
-                let (tx, rx) = sync_channel::<bool>(0);
+                let (tx, rx) = sync_channel::<bool>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::Snap(file, false, tx))));
                 Ok(Value::Bool(rx.recv().unwrap_or(false)))
             },
@@ -3968,7 +3968,7 @@ function host.recv() end",
         lua_lib!(
             "read",
             move |_, mc, file: String| {
-                let (tx, rx) = sync_channel::<Option<String>>(0);
+                let (tx, rx) = sync_channel::<Option<String>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppRead(file, tx))));
                 match rx.recv() {
                     Ok(Some(s)) => Ok(lstr(mc, s)),
@@ -3987,7 +3987,7 @@ function app.read(path) end",
         lua_lib!(
             "write",
             move |_, _, (file, contents): (String, String)| {
-                let (tx, rx) = sync_channel::<bool>(0);
+                let (tx, rx) = sync_channel::<bool>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppWrite(file, contents, tx))));
                 match rx.recv() {
                     Ok(o) => Ok(Value::Bool(o)),
@@ -4007,7 +4007,7 @@ function app.write(path, contents) end",
         lua_lib!(
             "png",
             move |_, _, (texture, file): (String, String)| {
-                let (tx, rx) = sync_channel::<bool>(0);
+                let (tx, rx) = sync_channel::<bool>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppPng(texture, file, tx))));
                 match rx.recv() {
                     Ok(o) => Ok(Value::Bool(o)),
@@ -4034,7 +4034,7 @@ function app.png(texture, path) end",
                     return Ok(w.clone());
                 }
             }
-            let (tx, rx) = sync_channel::<Option<WorldSender>>(0);
+            let (tx, rx) = sync_channel::<Option<WorldSender>>(1);
             lua_err!(pitcher.send((bundle_id, MainCommmand::AppWorld(tx))));
             match rx.recv() {
                 Ok(Some(w)) => {
@@ -4113,7 +4113,7 @@ function app.png(texture, path) end",
                             .downcast_ref::<crate::lua_chnk::LuaChnk, _, _>(|c| Ok(c.data.clone()))
                             .map_err(|_| make_err("app.chnk: that isn't a chnk"))?;
                         if let Value::String(path) = &b {
-                            let (tx, rx) = sync_channel::<bool>(0);
+                            let (tx, rx) = sync_channel::<bool>(1);
                             lua_err!(pitcher.send((
                                 bundle_id,
                                 MainCommmand::AppBytes(path.to_string(), chnk.encode(), tx)
@@ -4128,7 +4128,7 @@ function app.png(texture, path) end",
                         let count = chnk.count() as i64;
                         for fresh in [false, true] {
                             let w = world_of(fresh)?;
-                            let (tx, _rx) = sync_channel::<TileResponse>(0);
+                            let (tx, _rx) = sync_channel::<TileResponse>(1);
                             if w
                                 .send((TileCommand::Place(chnk.clone(), glam::ivec3(x, y, z)), tx))
                                 .is_ok()
@@ -4157,7 +4157,7 @@ function app.chnk(...) end",
         lua_lib!(
             "snap",
             move |_, _, file: String| {
-                let (tx, rx) = sync_channel::<bool>(0);
+                let (tx, rx) = sync_channel::<bool>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::Snap(file, true, tx))));
                 Ok(Value::Bool(rx.recv().unwrap_or(false)))
             },
@@ -4173,7 +4173,7 @@ function app.snap(path) end",
         lua_lib!(
             "list",
             move |vm, mc, (): ()| {
-                let (tx, rx) = sync_channel::<Vec<String>>(0);
+                let (tx, rx) = sync_channel::<Vec<String>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppList(tx))));
                 let files = rx.recv().unwrap_or_default();
                 let mut t = vm.raw_table();
@@ -4193,7 +4193,7 @@ function app.list() end",
         lua_lib!(
             "reload",
             move |_, _, (): ()| {
-                let (tx, rx) = sync_channel::<bool>(0);
+                let (tx, rx) = sync_channel::<bool>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppReload(tx))));
                 match rx.recv() {
                     Ok(o) => Ok(Value::Bool(o)),
@@ -4217,7 +4217,7 @@ function app.reload() end",
                     (Some(x), Some(y)) => Some((x, y)),
                     _ => None,
                 };
-                let (tx, rx) = sync_channel::<Option<PickOut>>(0);
+                let (tx, rx) = sync_channel::<Option<PickOut>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppPick(own, at, tx))));
                 let Ok(Some(hit)) = rx.recv() else {
                     return Ok(Value::Nil);
@@ -4270,7 +4270,7 @@ function app.pick(own, x, y) end",
             move |_, _, (hit, on): (Value, Option<Value>)| {
                 let req = mesh_in(&hit)?;
                 let on = !matches!(on, Some(Value::Bool(false)));
-                let (tx, rx) = sync_channel::<bool>(0);
+                let (tx, rx) = sync_channel::<bool>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppHide(req, on, tx))));
                 Ok(Value::Bool(rx.recv().unwrap_or(false)))
             },
@@ -4288,7 +4288,7 @@ function app.hide(hit, on) end",
             "mesh",
             move |vm, mc, hit: Value| {
                 let req = mesh_in(&hit)?;
-                let (tx, rx) = sync_channel::<Result<MeshOut, String>>(0);
+                let (tx, rx) = sync_channel::<Result<MeshOut, String>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppMesh(req, tx))));
                 let m = match rx.recv() {
                     Ok(Ok(m)) => m,
@@ -4369,7 +4369,7 @@ function app.drive(on) end",
         lua_lib!(
             "view",
             move |vm, mc, (): ()| {
-                let (tx, rx) = sync_channel::<Option<CamOut>>(0);
+                let (tx, rx) = sync_channel::<Option<CamOut>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppCam(tx))));
                 let Ok(Some(c)) = rx.recv() else {
                     return Ok(Value::Nil);
@@ -4399,7 +4399,7 @@ function app.view() end",
         lua_lib!(
             "colors",
             move |vm, mc, name: String| {
-                let (tx, rx) = sync_channel::<Vec<[u8; 4]>>(0);
+                let (tx, rx) = sync_channel::<Vec<[u8; 4]>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppColors(name, tx))));
                 let cols = rx.recv().unwrap_or_default();
                 let mut t = vm.raw_table();
@@ -4420,7 +4420,7 @@ function app.colors(texture) end",
         lua_lib!(
             "source",
             move |vm, mc, name: String| {
-                let (tx, rx) = sync_channel::<Result<String, String>>(0);
+                let (tx, rx) = sync_channel::<Result<String, String>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppSource(name, tx))));
                 let r = rx.recv().unwrap_or_else(|_| Err("no reply".into()));
                 let mut t = vm.raw_table();
@@ -4448,7 +4448,7 @@ function app.source(texture) end",
         lua_lib!(
             "save",
             move |vm, mc, name: String| {
-                let (tx, rx) = sync_channel::<Result<String, String>>(0);
+                let (tx, rx) = sync_channel::<Result<String, String>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppSave(name, tx))));
                 let r = rx.recv().unwrap_or_else(|_| Err("no reply".into()));
                 let mut t = vm.raw_table();
@@ -4476,7 +4476,7 @@ function app.save(texture) end",
         lua_lib!(
             "info",
             move |vm, mc, (): ()| {
-                let (tx, rx) = sync_channel::<Option<AppInfoOut>>(0);
+                let (tx, rx) = sync_channel::<Option<AppInfoOut>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppInfo(tx))));
                 let Ok(Some(i)) = rx.recv() else {
                     return Ok(Value::Nil);
@@ -4497,7 +4497,7 @@ function app.info() end",
         lua_lib!(
             "texinfo",
             move |vm, mc, name: String| {
-                let (tx, rx) = sync_channel::<Option<TexInfoOut>>(0);
+                let (tx, rx) = sync_channel::<Option<TexInfoOut>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppTexInfo(name, tx))));
                 let Ok(Some(i)) = rx.recv() else {
                     return Ok(Value::Nil);
@@ -4546,7 +4546,7 @@ function app.texinfo(texture) end",
                     h: n(&h),
                     mode,
                 };
-                let (tx, rx) = sync_channel::<Result<NewTexOut, String>>(0);
+                let (tx, rx) = sync_channel::<Result<NewTexOut, String>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppNewTex(Box::new(req), tx))));
                 let r = rx.recv().unwrap_or_else(|_| Err("no reply".into()));
                 let mut t = vm.raw_table();
@@ -4581,7 +4581,7 @@ function app.newtex(ent, name, w, h, mode) end",
         lua_lib!(
             "project",
             move |vm, mc, (x, y, z): (f64, f64, f64)| {
-                let (tx, rx) = sync_channel::<Option<[f32; 3]>>(0);
+                let (tx, rx) = sync_channel::<Option<[f32; 3]>>(1);
                 lua_err!(pitcher.send((
                     bundle_id,
                     MainCommmand::AppProject([x as f32, y as f32, z as f32], tx)
@@ -4658,7 +4658,7 @@ function app.lint(source) end",
         lua_lib!(
             "swap",
             move |vm, mc, (file, contents): (String, String)| {
-                let (tx, rx) = sync_channel::<SwapOut>(0);
+                let (tx, rx) = sync_channel::<SwapOut>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppSwap(file, contents, tx))));
                 let Ok(o) = rx.recv() else {
                     return Ok(Value::Nil);
@@ -4686,7 +4686,7 @@ function app.swap(path, contents) end",
         lua_lib!(
             "names",
             move |vm, mc, (): ()| {
-                let (tx, rx) = sync_channel::<Option<[Vec<String>; 3]>>(0);
+                let (tx, rx) = sync_channel::<Option<[Vec<String>; 3]>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppNames(tx))));
                 let Ok(Some(lists)) = rx.recv() else {
                     return Ok(Value::Nil);
@@ -4712,7 +4712,7 @@ function app.names() end",
         lua_lib!(
             "ents",
             move |vm, mc, (): ()| {
-                let (tx, rx) = sync_channel::<Vec<EntOut>>(0);
+                let (tx, rx) = sync_channel::<Vec<EntOut>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppEnts(tx))));
                 let list = rx.recv().unwrap_or_default();
                 let mut t = vm.raw_table();
@@ -4758,7 +4758,7 @@ function app.ents() end",
                         _ => None,
                     };
                 }
-                let (tx, rx) = sync_channel::<bool>(0);
+                let (tx, rx) = sync_channel::<bool>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppPut(id as u64, at, tx))));
                 Ok(Value::Bool(rx.recv().unwrap_or(false)))
             },
@@ -4801,7 +4801,7 @@ function app.doze() end",
         lua_lib!(
             "tool",
             move |_, mc, (name, asset): (String, Option<String>)| {
-                let (tx, rx) = sync_channel::<Option<String>>(0);
+                let (tx, rx) = sync_channel::<Option<String>>(1);
                 lua_err!(pitcher.send((bundle_id, MainCommmand::AppTool(name, asset, tx))));
                 Ok(match rx.recv().ok().flatten() {
                     Some(key) => lstr(mc, key),
@@ -4868,7 +4868,7 @@ function app.stay() end",
 /// worker's own copy (`texture::Mirror`). An empty, nameless 1x1 image if
 /// that has no such texture, or the main thread doesn't answer.
 fn fetch_tex_image(
-    pitcher: &Sender<MainPacket>,
+    pitcher: &Pitcher,
     bundle_id: u8,
     name: String,
     letters: std::sync::Arc<RgbaImage>,
@@ -4888,7 +4888,7 @@ fn fetch_tex_image(
             None => LuaImg::empty(),
         };
     }
-    let (tx, rx) = sync_channel::<(u32, u32, RgbaImage)>(0);
+    let (tx, rx) = sync_channel::<(u32, u32, RgbaImage)>(1);
     match pitcher.send((bundle_id, MainCommmand::GetImg(name.clone(), tx))) {
         Ok(_) => match rx.recv() {
             Ok((w, h, im)) => {
@@ -4913,7 +4913,7 @@ fn fetch_tex_image(
 /// An image sent under its own name only sends the box drawn in since it last
 /// went (`LuaImg::pending`), and nothing at all if nothing was drawn.
 fn push_tex(
-    pitcher: &Sender<MainPacket>,
+    pitcher: &Pitcher,
     bundle_id: u8,
     name: &str,
     limg: &LuaImg,
@@ -4947,7 +4947,7 @@ fn push_tex(
 /// an image's `fill` takes; with a name the image is also sent as that texture.
 fn new_img<'gc>(
     mirror: &crate::texture::Mirror,
-    pitcher: &Sender<MainPacket>,
+    pitcher: &Pitcher,
     bundle_id: u8,
     letters: std::sync::Arc<RgbaImage>,
     a: Value<'gc>,
@@ -5014,12 +5014,12 @@ fn img_dim(v: &Value) -> Option<u32> {
 
 /// Model names starting with `search` (`mod('search')`, `gmod`).
 fn list_models(
-    pitcher: &Sender<MainPacket>,
+    pitcher: &Pitcher,
     bundle_id: u8,
     search: String,
     bundle: Option<u8>,
 ) -> Vec<LStr> {
-    let (tx, rx) = sync_channel::<Vec<String>>(0);
+    let (tx, rx) = sync_channel::<Vec<String>>(1);
     if pitcher
         .send((bundle_id, MainCommmand::ListModel(search, bundle, tx)))
         .is_err()
@@ -6287,6 +6287,14 @@ pub fn key_unmatch(u: usize) -> Option<char> {
     }
 }
 
+/// What a VM's natives send their `MainCommmand`s with. Natively the plain
+/// channel; in the web worker a channel that hands the commands main must
+/// answer to the page's reply buffer (`ask::Pitcher`).
+#[cfg(not(target_arch = "wasm32"))]
+pub type Pitcher = Sender<MainPacket>;
+#[cfg(target_arch = "wasm32")]
+pub use crate::ask::Pitcher;
+
 /** A tuple indicating if it's to be treated as an integer (true,val), or as a float percent (false,val)*/
 pub type NumCouple = (bool, f32);
 pub enum MainCommmand {
@@ -6511,8 +6519,10 @@ impl MainCommmand {
 
 /// An `app.pick` hit, as plain data for the trip back to the VM. Built from
 /// `pick::PickHit` on the main thread (which only exists in headed builds).
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct PickOut {
     /// `"ent"` or `"tile"`.
+    #[serde(with = "crate::ask::stat")]
     pub kind: &'static str,
     pub id: u64,
     pub asset: String,
@@ -6546,6 +6556,7 @@ fn mesh_in(hit: &Value) -> Result<MeshIn, LuaError> {
 }
 
 /// `app.mesh(hit)`'s request: an entity id, or a tile cell.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct MeshIn {
     pub ent: bool,
     pub id: u64,
@@ -6555,14 +6566,16 @@ pub struct MeshIn {
 /// `app.mesh(hit)`: the thing's triangles in its own model space, three
 /// corners each, with a texture name per triangle and a uv per corner in that
 /// texture's own 0..1. World = `origin` + (turned `rz` about z) model space.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct MeshOut {
     /// `"model"`, `"cube"` (a tile that's only a texture) or `"sprite"`.
+    #[serde(with = "crate::ask::stat")]
     pub kind: &'static str,
     pub asset: String,
     /// `"file"` (a glb/gltf, at `path`), `"code"` (`mod()`), `"texture"`
     /// (cube or sprite), `"packed"` (a file inside a packed game) or
     /// `"engine"` (the built-in cube and plane).
+    #[serde(with = "crate::ask::stat")]
     pub source: &'static str,
     /// The file, relative to the app, for `"file"`.
     pub path: Option<String>,
@@ -6577,13 +6590,16 @@ pub struct MeshOut {
 /// `app.swap()`: what happened. `kind` is "same" (nothing that runs changed),
 /// "fn" (only `names` were redefined, state kept), "root" (the app reloaded;
 /// `msg` says why) or "err" (nothing was applied; `msg` says why).
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct SwapOut {
+    #[serde(with = "crate::ask::stat")]
     pub kind: &'static str,
     pub msg: String,
     pub names: Vec<String>,
 }
 
 /// `app.ents()`: one entity. `at` is x, y, z, rx, ry, rz, scale.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct EntOut {
     pub id: u64,
     pub asset: String,
@@ -6593,6 +6609,7 @@ pub struct EntOut {
 }
 
 /// `app.info()`.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct AppInfoOut {
     pub dir: String,
     /// Loaded from a packed `.game.png` (or anything but a folder): nothing to
@@ -6601,6 +6618,7 @@ pub struct AppInfoOut {
 }
 
 /// `app.texinfo(texture)`.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct TexInfoOut {
     pub w: u32,
     pub h: u32,
@@ -6613,6 +6631,7 @@ pub struct TexInfoOut {
 }
 
 /// `app.newtex(...)`'s request.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct NewTexIn {
     pub ent: u64,
     pub name: String,
@@ -6622,6 +6641,7 @@ pub struct NewTexIn {
 }
 
 /// `app.newtex(...)`'s result.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct NewTexOut {
     /// The new texture's name (and, for a mesh, the new model's).
     pub tex: String,
@@ -6633,6 +6653,7 @@ pub struct NewTexOut {
 }
 
 /// `app.view()`: camera position, yaw/pitch, and the pointer ray in world units.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct CamOut {
     pub pos: [f32; 3],
     pub rot: [f32; 2],

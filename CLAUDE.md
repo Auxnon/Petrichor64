@@ -222,6 +222,30 @@ studio and player builds under any path (`just web-site <dir>`). `chor new
 <dir>` is `new` from the command line, which the site uses as its template.
 See PLAN.md, "The web studio".
 
+## Natives that wait on main, in the web worker (`src/ask.rs`)
+
+A native that needs main's answer sends a `MainCommmand` with a reply
+`SyncSender` and blocks on the receiver. In the web worker the natives send
+through `command::Pitcher` (`ask::Pitcher` on wasm, the plain `Sender`
+natively): a command listed in `ask.rs`'s `asks!` is `split` into an `Ask`
+(the command without its sender), posted after everything the VM sent before
+it (`worker.rs`, `Outbox`, `ask_main`), and the worker blocks in
+`Atomics.wait` on a SharedArrayBuffer. Main `build`s the command again with
+its own sender, sends it through `Core::update` like any other
+(`VmToHost::Ask`, `Core::web_ask`), and after the tick writes the answer into
+the buffer (`WorkerHandle::answer`); no loop is posted to a waiting worker.
+So the natives and main's handlers are the native ones.
+
+- A new command with a reply sender goes in `asks!`, its reply type needs
+  serde (a `&'static str` field takes `#[serde(with = "crate::ask::stat")]`),
+  and its reply channel needs room for one (`sync_channel(1)`): the worker
+  hands the answer over before the native reads it, on one thread.
+- Only a cross-origin isolated page (COOP/COEP) can share the buffer. Without
+  one every ask reads nil, which is what these natives always did on the web.
+- Left out, as they can't cross: `GetImg` (the worker has `texture::Mirror`),
+  `SetImg`, `HitPair` (userdata), `AppWorld` (a channel), `Make` (sent as
+  `VmToHost::Make`), `GlbWrite`, the mic.
+
 ## The gear and command strip (`src/strip.rs`, `src/droid.rs`)
 
 Studio builds draw a gear in the bottom right corner of the system gui layer

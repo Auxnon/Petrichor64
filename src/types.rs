@@ -41,7 +41,9 @@ impl Default for ControlState {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct GlobalMap {
+    #[serde(with = "crate::ask::stat")]
     pub os: &'static str,
     pub hertz: f32,
     pub resolution: (u32, u32),
@@ -56,6 +58,7 @@ pub struct GlobalMap {
     /// Physical pixels a logical one (a dp, a CSS pixel).
     pub scale: f32,
     /// "desk", "phone" or "tablet".
+    #[serde(with = "crate::ask::stat")]
     pub form: &'static str,
 }
 

@@ -15,14 +15,14 @@ use crate::lua_define::MainPacket;
 pub struct LuaChnk {
     pub data: Arc<Chnk>,
     /// Where `save` sends the file. `None` when the cart has no file access.
-    out: Option<(u8, Sender<MainPacket>)>,
+    out: Option<(u8, crate::command::Pitcher)>,
     /// The low corner it was copied from, for one copied out of a world
     /// (`chnk(x, y, z, ...)`, `app.chnk()`): its `x`, `y`, `z` fields.
     pub at: Option<glam::IVec3>,
 }
 
 impl LuaChnk {
-    pub fn new(data: Arc<Chnk>, out: Option<(u8, Sender<MainPacket>)>) -> Self {
+    pub fn new(data: Arc<Chnk>, out: Option<(u8, crate::command::Pitcher)>) -> Self {
         Self {
             data,
             out,
@@ -30,7 +30,7 @@ impl LuaChnk {
         }
     }
     /// One copied out of a world, which remembers where from.
-    pub fn copied(data: Arc<Chnk>, out: Option<(u8, Sender<MainPacket>)>, at: glam::IVec3) -> Self {
+    pub fn copied(data: Arc<Chnk>, out: Option<(u8, crate::command::Pitcher)>, at: glam::IVec3) -> Self {
         Self {
             data,
             out,

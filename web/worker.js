@@ -12,10 +12,13 @@
 // It's an ES-module worker: spawn with { type: "module" }.
 // Relative to this script, so the engine can be served from any folder (a
 // site's /engine/studio/), not only from the root.
-import init, { worker_init, worker_receive } from "./Petrichor64.js";
+import init, { worker_init, worker_receive, worker_ask_buffer } from "./Petrichor64.js";
 
 let ready = false;
 const queue = [];
+// Where the main thread answers the VM's asks (src/ask.rs): a SharedArrayBuffer,
+// sent only by a cross-origin isolated page. Held until the wasm is up.
+let askBuffer = null;
 
 // The key-to-sound latency probe (web/latency.js, on with the page's `?lat`).
 // The page answers our hello with "on"; until then nothing is measured. We
@@ -93,6 +96,7 @@ function routeSounds(sounds) {
 async function boot() {
   await init(); // instantiate this worker's own wasm memory
   worker_init(); // panic hook + console logger
+  if (askBuffer) worker_ask_buffer(askBuffer);
   ready = true;
   self.postMessage({ kind: "worker-ready" });
   // Flush anything that arrived before init finished.
@@ -130,6 +134,11 @@ self.onmessage = (e) => {
     const buffered = soundQueue;
     soundQueue = [];
     if (buffered.length) postToLane(buffered);
+    return;
+  }
+  if (msg && msg.kind === "ask-buffer") {
+    askBuffer = msg.buf;
+    if (ready) worker_ask_buffer(askBuffer);
     return;
   }
   if (msg && msg.kind === "sound-no-lane") {

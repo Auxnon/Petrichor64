@@ -355,7 +355,7 @@ impl<'lt> LuaCore {
 
                     let pads = Rc::new(RefCell::new(Pad::new()));
 
-                    let async_sender = pitcher.clone();
+                    let async_sender = crate::command::Pitcher::from(pitcher.clone());
 
                     let main_rast = LuaImg::new(
                         bundle_id,
@@ -390,7 +390,7 @@ impl<'lt> LuaCore {
                         privileged,
                         &policy,
                         host_inbox.clone(),
-                        pitcher.clone(),
+                        crate::command::Pitcher::from(pitcher.clone()),
                         world_sender.clone(),
                         Rc::clone(&gui_handle),
                         #[cfg(feature = "audio")]
@@ -821,7 +821,7 @@ pub(crate) struct LuaContext {
     pub(crate) diff_keys_mutex: Rc<RefCell<[bool; 256]>>,
     pub(crate) mice_mutex: Rc<RefCell<[f32; crate::types::MICE_LEN]>>,
     /// VM→host sink (the pitcher). On wasm this becomes a postMessage sink (§4b).
-    pub(crate) async_sender: Sender<MainPacket>,
+    pub(crate) async_sender: crate::command::Pitcher,
     /// Handles to this bundle's `gui` and `sky` rasters, used at the end of every
     /// loop to publish the finished frame for the renderer.
     pub(crate) gui_ref: Option<WeakWrapper>,

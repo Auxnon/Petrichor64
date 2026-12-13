@@ -40,8 +40,9 @@ struct WorkerVm {
     lua: Lua,
     ctx: LuaContext,
     shared: SharedPool,
-    /// VM→host commands land here (the natives' pitcher target); drained per msg.
-    catcher: Receiver<MainPacket>,
+    /// VM→host commands and the entities they spawned; drained per msg, and
+    /// by an ask before it goes (so main has seen everything sent before it).
+    outbox: Rc<RefCell<Outbox>>,
     /// Log lines from the VM; drained to the console per msg.
     loggy_rx: Receiver<(LogType, String)>,
     /// Tile commands from the VM's `tile()` calls land here; drained + applied
@@ -55,10 +56,6 @@ struct WorkerVm {
     /// The worker's world tile data (replaces the per-bundle world thread).
     world_layer: crate::tile::Layer,
     world_instance: WorldInstance,
-    /// Live handles to spawned entities (Weak refs into the VM's userdata). Read
-    /// each frame to stream transforms to the main thread; dropped entries are
-    /// reaped when their upgrade fails.
-    entities: Vec<silt_lua::userdata::UserDataWrapper>,
     /// Last transform streamed per entity id, so we only send the ones that
     /// actually changed (dirty-only streaming). A static entity costs nothing
     /// after its first frame; main keeps the last value it received.
@@ -115,6 +112,90 @@ impl EntLook {
             door: l.door,
         }
     }
+}
+
+/// The VM's commands on their way to main.
+struct Outbox {
+    /// VM→host commands land here (the natives' pitcher target).
+    catcher: Receiver<MainPacket>,
+    /// Live handles to spawned entities (Weak refs into the VM's userdata). Read
+    /// each frame to stream transforms to the main thread; dropped entries are
+    /// reaped when their upgrade fails.
+    entities: Vec<silt_lua::userdata::UserDataWrapper>,
+    policy: crate::host::Policy,
+    /// Finished loops, whose rasters `dispatch` ships at its end.
+    loops: Vec<crate::bundle::BundleMutations>,
+}
+
+impl Outbox {
+    /// What the VM has sent, as messages for main, into `out`. A finished
+    /// loop is kept in `loops` for `dispatch`, which reads its rasters.
+    fn drain(&mut self, out: &mut Vec<VmToHost>) {
+        while let Ok((_bundle, cmd)) = self.catcher.try_recv() {
+            if !cmd.allowed_by(&self.policy) {
+                continue;
+            }
+            match cmd {
+                // Keep the live entity handle (Weak into the VM's userdata) so we can
+                // stream its transform each frame, and forward the initial Spawn.
+                crate::command::MainCommmand::Spawn(wrapper) => {
+                    if let Ok(lent) = wrapper.downcast_ref::<LuaEnt, _, _>(|l| Ok(l.clone())) {
+                        out.push(VmToHost::Spawn(lent));
+                    }
+                    self.entities.push(wrapper);
+                }
+                crate::command::MainCommmand::LoopComplete(m) => self.loops.push(m),
+                other => {
+                    if let Some(v) = main_command_to_host(other) {
+                        out.push(v);
+                    }
+                }
+            }
+        }
+    }
+}
+
+thread_local! {
+    /// The page's reply buffer for asks (`ask.rs`, `worker_ask_buffer`).
+    static ASK_BUF: RefCell<Option<js_sys::SharedArrayBuffer>> = RefCell::new(None);
+}
+
+/// The page's buffer main answers asks in. Only a cross-origin isolated page
+/// has one; without it every ask reads nil, as natives that wait on main
+/// always did on the web.
+#[wasm_bindgen]
+pub fn worker_ask_buffer(buf: js_sys::SharedArrayBuffer) {
+    ASK_BUF.with(|b| *b.borrow_mut() = Some(buf));
+}
+
+/// Send what the VM sent so far and then `ask`, and wait for main's answer.
+fn ask_main(outbox: &Rc<RefCell<Outbox>>, id: u8, ask: crate::ask::Ask) -> Option<Vec<u8>> {
+    let buf = ASK_BUF.with(|b| b.borrow().clone())?;
+    let mut msgs = Vec::new();
+    outbox.try_borrow_mut().ok()?.drain(&mut msgs);
+    msgs.push(VmToHost::Ask(id, ask));
+    let head = js_sys::Int32Array::new_with_byte_offset_and_length(&buf, 0, 2);
+    js_sys::Atomics::store(&head, 0, 0).ok()?;
+    let env = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&env, &"kind".into(), &"vm-batch".into());
+    let _ = js_sys::Reflect::set(&env, &"msgs".into(), &serde_wasm_bindgen::to_value(&msgs).ok()?);
+    let global = js_sys::global();
+    let post: js_sys::Function = js_sys::Reflect::get(&global, &"postMessage".into())
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    post.call1(&global, &env).ok()?;
+    // Main answers after its next tick; a page in the background ticks
+    // slowly or not at all, so the wait is long, but not forever.
+    let waited = js_sys::Atomics::wait_with_timeout(&head, 0, 0, 60_000.0).ok()?;
+    if waited == "timed-out" || js_sys::Atomics::load(&head, 0).ok()? != 1 {
+        web_sys::console::error_1(&"[petrichor worker] main never answered an ask".into());
+        return None;
+    }
+    let len = js_sys::Atomics::load(&head, 1).ok()?;
+    (len >= 0).then(|| {
+        js_sys::Uint8Array::new_with_byte_offset_and_length(&buf, 8, len as u32).to_vec()
+    })
 }
 
 thread_local! {
@@ -254,14 +335,13 @@ fn dispatch(worker: &mut WorkerVm, msg: HostToVm) -> (Vec<VmToHost>, Vec<u8>) {
         lua,
         ctx,
         shared,
-        catcher,
+        outbox,
         loggy_rx,
         world_rx,
         #[cfg(feature = "audio")]
         audio_rx,
         world_layer,
         world_instance,
-        entities,
         last_xforms,
         last_skels,
         last_looks,
@@ -364,43 +444,24 @@ fn dispatch(worker: &mut WorkerVm, msg: HostToVm) -> (Vec<VmToHost>, Vec<u8>) {
 
     // VM→host commands → serializable messages for the main thread.
     let mut out = Vec::new();
-    while let Ok((_bundle, cmd)) = catcher.try_recv() {
-        if !cmd.allowed_by(policy) {
-            continue;
-        }
-        match cmd {
-            // Keep the live entity handle (Weak into the VM's userdata) so we can
-            // stream its transform each frame, and forward the initial Spawn.
-            crate::command::MainCommmand::Spawn(wrapper) => {
-                if let Ok(lent) = wrapper.downcast_ref::<LuaEnt, _, _>(|l| Ok(l.clone())) {
-                    out.push(VmToHost::Spawn(lent));
-                }
-                entities.push(wrapper);
+    let mut ob = outbox.borrow_mut();
+    ob.drain(&mut out);
+    for m in std::mem::take(&mut ob.loops) {
+        for (changed, r, sky) in [(m.gui, &ctx.gui_ref, false), (m.sky, &ctx.sky_ref, true)] {
+            if !changed {
+                continue;
             }
-            crate::command::MainCommmand::LoopComplete(m) => {
-                for (changed, r, sky) in [(m.gui, &ctx.gui_ref, false), (m.sky, &ctx.sky_ref, true)]
-                {
-                    if !changed {
-                        continue;
-                    }
-                    if let Some(Some((w, h, px))) = with_raster(r, |img| {
-                        img.take_presented()
-                            .map(|f| (f.width(), f.height(), f.as_raw().clone()))
-                    }) {
-                        out.push(VmToHost::Raster { sky, w, h, px });
-                    }
-                }
-                out.push(VmToHost::LoopComplete {
-                    gui: m.gui,
-                    sky: m.sky,
-                });
-            }
-            other => {
-                if let Some(v) = main_command_to_host(other) {
-                    out.push(v);
-                }
+            if let Some(Some((w, h, px))) = with_raster(r, |img| {
+                img.take_presented()
+                    .map(|f| (f.width(), f.height(), f.as_raw().clone()))
+            }) {
+                out.push(VmToHost::Raster { sky, w, h, px });
             }
         }
+        out.push(VmToHost::LoopComplete {
+            gui: m.gui,
+            sky: m.sky,
+        });
     }
 
     // Apply this frame's tile() calls to the worker's own world data, then sync
@@ -486,7 +547,7 @@ fn dispatch(worker: &mut WorkerVm, msg: HostToVm) -> (Vec<VmToHost>, Vec<u8>) {
     let mut look_changes = Vec::new();
     let mut alive: std::collections::HashSet<u64> = std::collections::HashSet::new();
     let mut removed: std::collections::HashSet<u64> = std::collections::HashSet::new();
-    entities.retain(|w| {
+    ob.entities.retain(|w| {
         match w.downcast_ref::<LuaEnt, _, _>(|l| {
             if l.skel.is_some() || last_skels.contains_key(&l.get_id()) {
                 if last_skels.get(&l.get_id()) != Some(&l.skel) {
@@ -573,7 +634,18 @@ fn build_worker_vm(
     let gui_handle = Rc::new(RefCell::new(morsel));
 
     // Worker-local channels; receivers stay in WorkerVm.
-    let (pitcher, catcher) = channel::<MainPacket>();
+    let (pitcher_tx, catcher) = channel::<MainPacket>();
+    let outbox = Rc::new(RefCell::new(Outbox {
+        catcher,
+        entities: Vec::new(),
+        policy: policy.clone(),
+        loops: Vec::new(),
+    }));
+    let asking = Rc::clone(&outbox);
+    let pitcher = crate::command::Pitcher::with_asker(
+        pitcher_tx,
+        Rc::new(move |id, ask| ask_main(&asking, id, ask)),
+    );
     let (loggy_tx, loggy_rx) = channel::<(LogType, String)>();
     let (world_tx, world_rx) = channel::<(TileCommand, SyncSender<TileResponse>)>();
     #[cfg(feature = "audio")]
@@ -662,14 +734,13 @@ fn build_worker_vm(
         lua,
         ctx,
         shared,
-        catcher,
+        outbox,
         loggy_rx,
         world_rx,
         #[cfg(feature = "audio")]
         audio_rx,
         world_layer: crate::tile::Layer::new(),
         world_instance: WorldInstance::new(bundle_id),
-        entities: Vec::new(),
         last_xforms: std::collections::HashMap::new(),
         last_skels: std::collections::HashMap::new(),
         last_looks: std::collections::HashMap::new(),

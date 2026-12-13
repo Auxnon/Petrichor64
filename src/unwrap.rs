@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 
 /// How triangles are grouped into charts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     /// Six projection directions (±x, ±y, ±z), each triangle taking the one its
     /// face points along most; connected triangles sharing a direction form a

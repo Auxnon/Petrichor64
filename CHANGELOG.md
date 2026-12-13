@@ -1,5 +1,6 @@
 ## UNRELEASED
 
+- **On the web, natives that wait for the engine's answer get one** on a cross-origin isolated page (COOP/COEP, as `chor -w` serves): `attr()`, `chip()`, `mon()`, `hit.all/cell/grid`, `read`, `glb(path)` and the tools' `app.*` calls. They read nil there before. The worker waits on a SharedArrayBuffer the page answers in
 - **The web build runs under any path, and a page drives it with the engine's own commands.** `<petrichor-64>` loads the worker, synth worklet and synth wasm from beside its module, so a site can serve the engine from `/engine/studio/`. `el.command(line)` runs a console line as if typed. `reload` on the web fetches the cart again and rebuilds the VM (it read a folder that isn't there). `new <name>` on the web fires a `new` event for the page to make the app, as petrichor64.app's `/new` does
 - Typing a built-in console command on the web no longer panics ("No bundles loaded!")
 - `chor new <dir>`: the console's `new` from the command line

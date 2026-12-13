@@ -125,6 +125,10 @@ pub struct Core {
     /// `reload` on the web, where there's no folder to read the cart from
     /// again: the web host fetches it again and rebuilds the VM from it.
     pub web_reload: bool,
+    /// The VM worker's ask main hasn't answered yet (`ask.rs`): polled after
+    /// each tick, and the worker gets no loop while it waits.
+    #[cfg(target_arch = "wasm32")]
+    pub web_ask: Option<crate::ask::Poll>,
     /// The gear and command strip (strip.rs).
     pub strip: crate::strip::State,
 }
@@ -356,6 +360,8 @@ impl<'core> Core {
             overlay_res: None,
             nil_return: None,
             web_reload: false,
+            #[cfg(target_arch = "wasm32")]
+            web_ask: None,
             strip: Default::default(),
             loggy,
             gfx,
@@ -467,6 +473,8 @@ impl<'core> Core {
             overlay_res: None,
             nil_return: None,
             web_reload: false,
+            #[cfg(target_arch = "wasm32")]
+            web_ask: None,
             strip: Default::default(),
             loggy,
             completed_bundles: FxHashMap::default(),

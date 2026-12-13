@@ -927,6 +927,10 @@ edit-chor, image-chor, model-chor and tile-chor need, in order:
      calls like `app.tool` or `app.swap` that need main's answer still need
      a reply path.
    The first is less code and keeps native and web the same: start there.
+   **Done** (`src/ask.rs`, see CLAUDE.md): every command with a reply that
+   can cross is answered through a SharedArrayBuffer on an isolated page,
+   for carts too (`attr()`, `chip()`, `hit.all()` read nil on the web
+   before). The site needs COOP/COEP on /edit for it.
 3. **A file layer behind `overlay_files` / `cart_files_dir`.** On the web,
    the cart's files held in memory on main (from the zip), reads served from
    there, and each write a `Request::Write { path, bytes }` (and `Remove`) the

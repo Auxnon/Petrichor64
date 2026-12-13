@@ -197,6 +197,10 @@ pub enum VmToHost {
     Host(String),
     /// `host.call(name, ...)`: a cart → host call (`Core::call_take`).
     Call(String, Vec<crate::host::Arg>),
+    /// A command the VM waits on main's answer to (`ask.rs`), from bundle
+    /// `.0`. The worker is blocked until main writes the answer into the
+    /// reply buffer, so this is always the last message of its batch.
+    Ask(u8, crate::ask::Ask),
 }
 
 impl VmToHost {

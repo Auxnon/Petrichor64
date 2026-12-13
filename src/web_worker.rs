@@ -14,12 +14,20 @@ use wasm_bindgen::JsCast;
 
 use crate::worker_protocol::{HostToVm, VmToHost};
 
+/// The ask buffer's size: an answer is a file, a mesh or a list of entities.
+const ASK_BUF_BYTES: u32 = 16 << 20;
+
 pub struct WorkerHandle {
     worker: web_sys::Worker,
     /// True once the worker posted `{kind:"worker-ready"}` (its wasm is up).
     ready: Rc<RefCell<bool>>,
     /// VmToHost messages received from the worker, drained by the render loop.
     inbox: Rc<RefCell<VecDeque<VmToHost>>>,
+    /// Where main writes the answer to the worker's ask (`ask.rs`): a header
+    /// of two i32s (answered, length; -1 for none) and then the bytes. Only on
+    /// a cross-origin isolated page, which is the only kind that can share
+    /// memory with a worker.
+    ask_buf: Option<js_sys::SharedArrayBuffer>,
     // Kept alive for the worker's lifetime; dropping it detaches the handler.
     _onmessage: Closure<dyn FnMut(web_sys::MessageEvent)>,
 }
@@ -90,12 +98,50 @@ impl WorkerHandle {
 
         worker.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
 
+        let isolated = js_sys::Reflect::get(&js_sys::global(), &"crossOriginIsolated".into())
+            .ok()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let ask_buf = isolated.then(|| js_sys::SharedArrayBuffer::new(ASK_BUF_BYTES));
+        if let Some(buf) = &ask_buf {
+            let msg = js_sys::Object::new();
+            let _ = js_sys::Reflect::set(&msg, &"kind".into(), &"ask-buffer".into());
+            let _ = js_sys::Reflect::set(&msg, &"buf".into(), buf);
+            let _ = worker.post_message(&msg);
+        }
+
         Ok(Self {
             worker,
             ready,
             inbox,
+            ask_buf,
             _onmessage: onmessage,
         })
+    }
+
+    /// Answer the worker's ask: it's blocked in `Atomics.wait` until this.
+    /// An answer too big for the buffer reads as none.
+    pub fn answer(&self, bytes: Option<&[u8]>) {
+        let Some(buf) = &self.ask_buf else { return };
+        let head = js_sys::Int32Array::new_with_byte_offset_and_length(buf, 0, 2);
+        let len = match bytes {
+            Some(b) if b.len() as u32 <= ASK_BUF_BYTES - 8 => {
+                js_sys::Uint8Array::new_with_byte_offset_and_length(buf, 8, b.len() as u32)
+                    .copy_from(b);
+                b.len() as i32
+            }
+            Some(b) => {
+                web_sys::console::error_1(
+                    &format!("[main] an answer of {} bytes doesn't fit the ask buffer", b.len())
+                        .into(),
+                );
+                -1
+            }
+            None => -1,
+        };
+        let _ = js_sys::Atomics::store(&head, 1, len);
+        let _ = js_sys::Atomics::store(&head, 0, 1);
+        let _ = js_sys::Atomics::notify(&head, 0);
     }
 
     pub fn is_ready(&self) -> bool {
