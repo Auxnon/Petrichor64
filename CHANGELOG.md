@@ -1,5 +1,6 @@
 ## UNRELEASED
 
+- **`lens(f)`: shaders in Lua.** The gpu runs `f` for every pixel of the finished picture: `lens(function(p, pic) return vec3(1, 1, 1) - pic(p) end)`. It is ordinary Lua (numbers, vectors, `if`, loops, your own global functions) turned into WGSL. The globals it reads keep up as they change, with nothing rebuilt, and saving one in the source editor shows it at once. What a gpu can't do is an error that says so. See `guide/lens.md`, and `chor debug/lens` for six to try
 - **Guis are crisp unless an app says otherwise.** `attr{crisp}` is on by default; `attr{crisp=false}` stretches the gui to the window as before
 - **The CRT has four settings, 0 to 1 (`gain` to 4): `attr{warp, noise, glow, gain}`**, in place of `curvature`, `flatness`, `glitch`, `bleed`, `dark`, `low` and `high`, which now print the new name. The glow is new: bright things spill light, and the frame is lit by the colours at the picture's edge. The picture is about as bright as the LCD's, where it used to be much darker, and it takes 4 texture reads a pixel, not 10. See `MIGRATION.md`
 - A hosted instance's gui is laid out for its own size from the first frame: it was sized for a 1280x960 window until something resized it. A window too short for the console no longer panics

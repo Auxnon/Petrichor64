@@ -2103,3 +2103,84 @@ fn crisp_lines_up_with_the_crt() {
     assert!(seen[0] > seen[1] + 4, "it isn't bent: {seen:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const LENS_CART: &str = r#"
+amt = 0.25
+function half(p, pic)
+    if p.x < 0.5 then
+        return pic(p)
+    end
+    return vec3(amt, 0, 0)
+end
+function main()
+    cam { pos = { 0, 0, 0 }, rot = { 0, 0 } }
+    lens(half)
+    host.send("up")
+end
+function loop()
+    sky:fill("0f0")
+end
+function set(n)
+    amt = n
+end
+function broken(p)
+    return { p }
+end
+function try()
+    lens(broken)
+end
+function off()
+    lens()
+end
+"#;
+
+/// `lens(f)`: the picture goes through a Lua function on the gpu, follows the
+/// globals it reads, outlives a refused one, and comes off.
+#[test]
+fn a_lens_is_seen_through() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter: skipping the lens test");
+        return;
+    };
+    let dir = cart_dir_with("lens", LENS_CART);
+    let start = Instant::now();
+    let mut inst = Instance::new(
+        &gpu,
+        Options {
+            saves: vec![],
+            cart: Cart::Path(dir.clone()),
+            size: (320, 240),
+            scale: 1.0,
+            policy: Policy {
+                audio: false,
+                ..Policy::open()
+            },
+        },
+    )
+    .unwrap();
+    let (mut heard, mut called) = (Vec::new(), Vec::new());
+    run_calls(&mut inst, &mut heard, &mut called, start, "main", |h, _| {
+        has(h, "up")
+    });
+    let mut look = |inst: &mut Instance| {
+        let until = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < until {
+            if inst.frame(start.elapsed()) {
+                inst.render();
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        let row = row_at(&gpu, inst, 120);
+        (row[40], row[280])
+    };
+    let green = [0, 255, 0, 255];
+    // a lens deals in colours as hex spells them: 0.25 is 64
+    assert_eq!(look(&mut inst), (green, [64, 0, 0, 255]));
+    assert!(inst.call("set", [Arg::Num(1.)]));
+    assert_eq!(look(&mut inst), (green, [255, 0, 0, 255]));
+    assert!(inst.call("try", []));
+    assert_eq!(look(&mut inst), (green, [255, 0, 0, 255]), "the last good one");
+    assert!(inst.call("off", []));
+    assert_eq!(look(&mut inst), (green, green));
+    let _ = std::fs::remove_dir_all(&dir);
+}
