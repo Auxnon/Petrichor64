@@ -239,7 +239,7 @@ function panel()
 	if hit then
 		step_res(1)
 	end
-	local cell = UI.s.cell
+	local cell = flr(UI.s.cell)
 	gui:text(flr((UI.s.w + cell - 1) / cell) .. "X" .. cell .. "PX", nx + 3, y + 36, "fff")
 	local px = UI.s.gui_scale
 	px = px == flr(px) and flr(px) or flr(px * 100) / 100
