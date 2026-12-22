@@ -156,6 +156,8 @@ pub enum VmToHost {
     /// `chip()` / `mon()` presets (see `root::apply_chip`/`apply_monitor`).
     Chip(u8),
     Monitor(u8),
+    /// `lens(f)` (`lens::LensLook`).
+    Lens(crate::lens::LensLook),
     /// Set engine globals (screen effects, window props, …).
     Globals(Vec<(String, ValueWire)>),
     /// The VM finished a `Loop`; `gui`/`sky` flag which rasters changed so the

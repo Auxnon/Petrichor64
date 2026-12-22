@@ -223,9 +223,25 @@ a pixel for both the halo and the light on the frame; it's skipped at `glow=0`.
 
 `debug/` holds apps for looking at the engine itself, run by path and never
 built in (`chor debug/monitor`): `monitor` (the CRT's settings, crisp, resolution),
-`light` (`lum`, `shdw`, `fog`, `gour`), `chip`, `sound` and `input`. All but
+`light` (`lum`, `shdw`, `fog`, `gour`), `chip`, `sound`, `input` and `lens`. All but
 `monitor` share `kit.lua` (buttons, sliders), a copy in each: change them
 together.
+
+## Shaders in Lua (`lens`, `src/lens.rs`)
+
+`lens(f)` translates a Lua function to WGSL on the Lua thread. silt has no
+syntax tree, only bytecode, so `build` walks that with a stack of WGSL
+expressions; silt's `snippets` feature gives the bytecode (`Snippet`). Its
+`OpCode` is private, so `op_of` reads each instruction's `Debug` form: a silt
+update that renames one makes it `Op::Other`, an error at `lens()`, and
+`the_gpu_says_what_lua_says` (every case run in the VM and on the gpu, and
+compared) is what will notice. Add a case there with any new instruction or
+function. Numbers from outside are uniforms (`Src`), read after each `loop()` by
+`tick`; a swapped script is translated again there too. Only text and numbers
+reach main (`LensLook`, `VmToHost::Lens` on the web), kept in
+`ScreenBinds::lens`, which every load resets; `Gfx::fit_lens` builds the
+pipeline from it each frame it differs. The post pass then draws into
+`Glass::target` and the lens onto the window, but not while the console is open.
 
 ## Overlays hand over and borrow resolution (`app.tool`, `Core::overlay_res`)
 

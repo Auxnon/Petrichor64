@@ -34,6 +34,8 @@ pub struct ScreenBinds {
     /// >0, `vs_main` also gates affine texture mapping and dithering on this same
     /// value — see `chip.md` for why the three are coupled.
     pub vertex_snap: f32,
+    /// `lens(f)`: the module and its numbers (lens.rs).
+    pub lens: Option<(String, Vec<[f32; 4]>)>,
 }
 
 impl ScreenBinds {
@@ -47,6 +49,21 @@ impl ScreenBinds {
             crt_resolution: 720.0,
             fog: 0.0,
             vertex_snap: 0.0,
+            lens: None,
+        }
+    }
+
+    /// What a cart's `lens` sent.
+    pub fn wear(&mut self, look: crate::lens::LensLook) {
+        use crate::lens::LensLook;
+        match look {
+            LensLook::Off => self.lens = None,
+            LensLook::Set { wgsl, vals } => self.lens = Some((wgsl, vals)),
+            LensLook::Vals(vals) => {
+                if let Some(l) = &mut self.lens {
+                    l.1 = vals;
+                }
+            }
         }
     }
 
@@ -75,13 +92,13 @@ impl ScreenBinds {
     }
 }
 
-/// A full-target pass of crt.wgsl.
-fn pipeline(
+/// A pass over a whole target, from a module's `(vertex, fragment)`.
+pub fn pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     label: &str,
     layouts: &[Option<&wgpu::BindGroupLayout>],
-    fragment: &str,
+    (vertex, fragment): (&str, &str),
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -97,7 +114,7 @@ fn pipeline(
         vertex: wgpu::VertexState {
             compilation_options: Default::default(),
             module: shader,
-            entry_point: Some("post_vs"),
+            entry_point: Some(vertex),
             buffers: &[],
         },
         fragment: Some(wgpu::FragmentState {
@@ -226,8 +243,8 @@ impl Post {
             ],
         });
         let both = [Some(main_layout), Some(&glow_layout)];
-        let post_pipeline = pipeline(device, &shader, "PostProcess", &both, "post_fs", format);
-        let glow_pipeline = pipeline(device, &shader, "Glow", &both[..1], "glow_fs", format);
+        let post_pipeline = pipeline(device, &shader, "PostProcess", &both, ("post_vs", "post_fs"), format);
+        let glow_pipeline = pipeline(device, &shader, "Glow", &both[..1], ("post_vs", "glow_fs"), format);
 
         let (post_texture_view, post_sampler, post_texture) =
             crate::texture::render_sampler(device, size, format);

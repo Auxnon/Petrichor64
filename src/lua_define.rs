@@ -942,6 +942,7 @@ pub(crate) fn handle_lua_talk<'gc, 'a>(
                 Err(e) => SwapReply::Err(error_string(e.into(), &ctx.scripts)),
             };
             let _ = sync.send(reply);
+            tick_lens(vm, ctx, true)?;
         }
         LuaTalk::AsyncLoad(code) => {
             println!(
@@ -1034,6 +1035,7 @@ pub(crate) fn handle_lua_talk<'gc, 'a>(
                 ctx.loggy.send((LogType::LuaError, s))?;
             }
             TYPED.with(|t| t.borrow_mut().clear());
+            tick_lens(vm, ctx, false)?;
 
             local_pool.check_lock(shared);
 
@@ -1139,6 +1141,18 @@ pub(crate) fn handle_lua_talk<'gc, 'a>(
         }
     }
     Ok(false)
+}
+
+/// Send main what changed of the cart's `lens` (lens.rs).
+fn tick_lens(vm: &VM, ctx: &LuaContext, swapped: bool) -> Result<(), P64Error> {
+    match crate::lens::tick(vm, swapped) {
+        Ok(None) => {}
+        Ok(Some(look)) => ctx
+            .async_sender
+            .send((ctx.bundle_id, MainCommmand::Lens(look)))?,
+        Err(e) => ctx.loggy.send((LogType::LuaError, format!("!!lens: {e}")))?,
+    }
+    Ok(())
 }
 
 fn run_in_context<'gc>(

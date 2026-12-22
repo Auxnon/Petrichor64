@@ -20,6 +20,8 @@ pub struct Gfx<'w> {
     pub main_bind_group: BindGroup,
     pub master_texture: Texture,
     pub post: Post,
+    /// The cart's `lens`, while it has one on.
+    pub lens: Option<crate::lens::Glass>,
     pub main_layout: wgpu::BindGroupLayout,
     pub gui_aux_layout: wgpu::BindGroupLayout,
     pub render_pipeline: wgpu::RenderPipeline,
@@ -994,6 +996,7 @@ impl<'w> Gfx<'w> {
                 shadow_pipeline,
                 // switch_board: Arc::clone(&switch_board),
                 post,
+                lens: None,
                 main_bind_group,
                 main_layout,
                 gui_aux_layout,
@@ -1265,6 +1268,24 @@ impl<'w> Gfx<'w> {
         }
         self.rebuild_scene_targets();
         Self::compute_gui_size(gui_params, new_size, self.scale, self.cell())
+    }
+
+    /// Have the lens a cart asked for ready at the window's size. One the gpu
+    /// refuses is dropped, so it isn't tried again every frame.
+    pub fn fit_lens(&mut self, want: &mut Option<(String, Vec<[f32; 4]>)>) -> Result<(), String> {
+        let Some((wgsl, _)) = want else {
+            self.lens = None;
+            return Ok(());
+        };
+        let size = (self.size.width, self.size.height);
+        match crate::lens::Glass::fit(self.lens.take(), &self.device, self.format, size, wgsl) {
+            Ok(g) => self.lens = Some(g),
+            Err(e) => {
+                *want = None;
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 
     /// The scene's resolution for a `crt_resolution` and a window size:
