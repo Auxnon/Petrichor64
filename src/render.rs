@@ -146,11 +146,15 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
     // the scene renders at crt_resolution (see Gfx::render_size), which attr
     // and chip() can change at any time, or at an awake overlay's own
     // (Core::render_resolution)
-    core.gfx
-        .set_render_resolution(core.render_resolution());
+    let crt = core.global.screen_effects.modernize <= 0.;
+    let res = core.render_resolution();
+    if core.gfx.set_render_resolution(res, crt) && core.global.gui_params.crisp {
+        // a crisp gui pixel is a whole number of the CRT's cells
+        core.debounced_resize();
+    }
     // LCD (modernize) draws the gui at full resolution over the post pass;
     // the CRT keeps it in the scene so it curves and scanlines with it
-    let gui_on_top = core.global.screen_effects.modernize > 0.;
+    let gui_on_top = !crt;
     // `snap(path)`: this frame is saved, and drawn without the gui layers so
     // the picture is the scene alone. Not on the web, which can't read back.
     #[cfg(not(target_arch = "wasm32"))]
@@ -221,13 +225,15 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
     let gfx = &core.gfx;
 
     let mx_view_ref: &[f32; 16] = mx_view.as_ref();
-    let mx_persp_ref: &[f32; 16] = mx_persp.as_ref();
+    let mx_scene = gfx.grid().fit(mx_persp);
+    let mx_persp_ref: &[f32; 16] = mx_scene.as_ref();
 
     let time_ref: [f32; 16] = [
         core.global.iteration as f32 / 30.,
         gfx.size.width as f32,
         gfx.size.height as f32,
-        core.render_resolution(),
+        // the CRT's cells across the window
+        core.gfx.grid().across.x,
         core.global.screen_effects.corner_harshness,
         core.global.screen_effects.corner_ease,
         core.global.screen_effects.glitchiness[0],
@@ -281,16 +287,21 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
         0.,
     ];
     let light_view_proj_mat: [[f32; 4]; 4] = lvp.unwrap_or(Mat4::ZERO).to_cols_array_2d();
-    let shown = core.gui_shown();
-    let crisp_on = crate::crisp::on(core);
+    let mut shown = core.gui_shown();
+    if crt {
+        // drawn in the scene, whose last cells may hang off the window
+        let reach = core.gfx.grid().reach();
+        shown = [shown[0] * reach.x, shown[1] * reach.y];
+    }
     let chip: [f32; 4] = [
         if core.global.chip == 1 { 1. } else { 0. },
         shown[0],
         shown[1],
-        if crisp_on { 1. } else { 0. },
+        0.,
     ];
-    // sprites drawn in whole window pixels, after the scene is stretched
-    let crisp = if crisp_on && draw_gui {
+    // sprites drawn in whole pixels: after the scene is stretched, or with the
+    // CRT into it, on the cells it is read by
+    let crisp = if draw_gui {
         let order = draw_order.iter().chain(front_order.iter()).copied();
         crate::crisp::quads(core, order, mx_persp * mx_view)
     } else {
@@ -432,6 +443,14 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
         encoder.pop_debug_group();
     }
 
+    let draw_crisp = |pass: &mut wgpu::RenderPass, pipeline: &wgpu::RenderPipeline| {
+        if let Some(b) = crisp_buffer.as_ref() {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &gfx.main_bind_group, &[]);
+            pass.set_vertex_buffer(0, b.slice(..));
+            pass.draw(0..4, 0..crisp.len() as u32);
+        }
+    };
     encoder.push_debug_group("World Render");
     {
         let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -523,6 +542,9 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
 
         //gui space — after the front pass instead, when there is one, so the
         // gui layers stay on top of everything
+        if crt && !has_front {
+            draw_crisp(&mut render_pass, &gfx.crisp_scene_pipeline);
+        }
         if !gui_on_top && !has_front && draw_gui {
             render_pass.set_pipeline(&core.gui.gui_pipeline);
             render_pass.set_bind_group(0, &core.gui.gui_group, &[]);
@@ -569,6 +591,9 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
                 if let Some(batches) = core.instance_buffers.get(id) {
                     draw_entity_batches(&mut front_pass, gfx, batches);
                 }
+            }
+            if crt {
+                draw_crisp(&mut front_pass, &gfx.crisp_scene_pipeline);
             }
             if !gui_on_top && draw_gui {
                 front_pass.set_pipeline(&core.gui.gui_pipeline);
@@ -649,11 +674,8 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
             post_pass.set_bind_group(0, &gfx.post.post_bind_group, &[]);
             post_pass.draw(0..4, 0..1);
         }
-        if let Some(b) = crisp_buffer.as_ref() {
-            post_pass.set_pipeline(&gfx.crisp_pipeline);
-            post_pass.set_bind_group(0, &gfx.main_bind_group, &[]);
-            post_pass.set_vertex_buffer(0, b.slice(..));
-            post_pass.draw(0..4, 0..crisp.len() as u32);
+        if !crt {
+            draw_crisp(&mut post_pass, &gfx.crisp_pipeline);
         }
         if gui_on_top && draw_gui {
             post_pass.set_pipeline(&gfx.gui_overlay_pipeline);

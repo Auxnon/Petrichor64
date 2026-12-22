@@ -1946,3 +1946,155 @@ fn crisp_pixels_are_all_one_size() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const CRISP_CRT_CART: &str = r#"
+WARP = 0
+function look(warp)
+    WARP = warp
+    attr { modernize = false, resolution = 320, crisp = true, curvature = warp, flatness = 4, glitch = { 0, 0, 0 } }
+end
+function main()
+    local im = img(8, 8)
+    im:fill("00f")
+    tex("blue", im)
+    sky:fill("0f0")
+    cam { pos = { 0, -6, 0.5 }, rot = { pi / 2, 0 } }
+    E = make("blue", 0.13, 0, 0.57)
+    E.crisp = 7
+    look(0)
+    host.send("up")
+end
+function draw(w, h)
+    sky:fill("0f0")
+end
+function at(x, y)
+    local h = hit.pick(x, y)
+    local s = attr()
+    host.send("at " .. tostring(h and h.u) .. " gui " .. gui.w .. "x" .. gui.h .. " " .. s.gui_scale)
+end
+function where()
+    local m = mus()
+    local s = attr()
+    host.send("mus " .. flr(m.x * s.w / s.gui_scale) .. "," .. flr(m.y * s.h / s.gui_scale))
+end
+function loop()
+    clr()
+    if WARP > 0 then
+        gui:rect(20, 0, 1, gui.h, "fff")
+    else
+        for x = 0, gui.w - 1, 2 do
+            gui:pixel(x, 2, "fff")
+        end
+    end
+end
+"#;
+
+/// Under the CRT, crisp things line up on its cells, which are whole window
+/// pixels while the tube is flat; and when it bends, the pointer bends too.
+#[test]
+fn crisp_lines_up_with_the_crt() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter: skipping the CRT test");
+        return;
+    };
+    let dir = cart_dir_with("crisp_crt", CRISP_CRT_CART);
+    let start = Instant::now();
+    let size = (1244, 764);
+    let mut inst = Instance::new(
+        &gpu,
+        Options {
+            saves: vec![],
+            cart: Cart::Path(dir.clone()),
+            size,
+            scale: 1.0,
+            policy: Policy {
+                audio: false,
+                ..Policy::open()
+            },
+        },
+    )
+    .unwrap();
+    let (mut heard, mut called) = (Vec::new(), Vec::new());
+    run_calls(&mut inst, &mut heard, &mut called, start, "main", |h, _| {
+        has(h, "up")
+    });
+    let draw = |inst: &mut Instance, ms| {
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until {
+            if inst.frame(start.elapsed()) {
+                inst.render();
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    };
+    draw(&mut inst, 600);
+    // Where a channel is over half its row's brightest. Bright cells glow a
+    // pixel into dark neighbours, the same all along the row.
+    let lit = |row: &[[u8; 4]], c: usize| {
+        let top = row.iter().map(|p| p[c]).max().unwrap();
+        assert!(top > 60, "nothing lit");
+        let on: Vec<[u8; 4]> = row.iter().map(|p| [(p[c] > top / 2) as u8; 4]).collect();
+        runs(&on)
+    };
+
+    // 1244 / 320 is 3.9: four pixels a cell, and one cell a gui pixel
+    let row = row_at(&gpu, &inst, 2 * 4 + 1);
+    let r = lit(&row, 0);
+    let steps: Vec<usize> = r.windows(3).map(|w| w[2].0 - w[0].0).collect();
+    assert_eq!(r.len(), 311);
+    assert!(
+        steps[1..].iter().all(|s| *s == 8),
+        "every second gui pixel is eight along: {steps:?}"
+    );
+
+    // the sprite asked for 7 pixels a texel: two cells, so eight
+    let y = size.1 / 2;
+    let blue: Vec<_> = lit(&row_at(&gpu, &inst, y + 1), 2)
+        .into_iter()
+        .filter(|r| r.2[0] == 1)
+        .collect();
+    assert_eq!(blue.len(), 1, "{blue:?}");
+    let (glow, w, _) = blue[0];
+    assert!((64..=66).contains(&w), "sprite: {blue:?}");
+    let x0 = glow.next_multiple_of(4);
+    for (x, texel) in [(x0, 0), (x0 + 7, 0), (x0 + 8, 1), (x0 + 63, 7)] {
+        heard.clear();
+        let of = |v: usize, n: u32| Arg::Num((v as f64 + 0.5) / n as f64);
+        assert!(inst.call("at", [of(x, size.0), of(y as usize, size.1)]));
+        run_calls(&mut inst, &mut heard, &mut called, start, "a pick", |h, _| {
+            h.iter().any(|m| m.starts_with("at "))
+        });
+        let want = format!("at {texel} gui 311x191 4");
+        assert!(heard.iter().any(|m| m.starts_with(&want)), "at {x}: {heard:?}");
+    }
+
+    // bent: a pointer on the drawn line is on gui column 20, near the corner
+    // (where the line is far from where a flat screen has it) as in the middle
+    assert!(inst.call("look", [Arg::Num(1.2)]));
+    draw(&mut inst, 2600);
+    let mut seen = Vec::new();
+    for y in [85, 381] {
+        let line = lit(&row_at(&gpu, &inst, y), 0)
+            .into_iter()
+            .find(|r| r.2[0] == 1 && r.0 > 0)
+            .expect("the line");
+        let x = line.0 + line.1 / 2;
+        seen.push(x);
+        inst.input(Input::PointerMoved {
+            x: x as f32 + 0.5,
+            y: y as f32 + 0.5,
+        });
+        draw(&mut inst, 100);
+        heard.clear();
+        assert!(inst.call("where", []));
+        run_calls(&mut inst, &mut heard, &mut called, start, "mus", |h, _| {
+            h.iter().any(|m| m.starts_with("mus "))
+        });
+        assert!(
+            heard.iter().any(|m| m.starts_with("mus 20,")),
+            "row {y}, x {x}: {heard:?}"
+        );
+    }
+    assert!(seen[0] > seen[1] + 4, "it isn't bent: {seen:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

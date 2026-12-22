@@ -59,8 +59,7 @@ struct Globals {
 	light_view_proj: mat4x4<f32>,
 	shadow_on: vec4<f32>,
 	// Chip-owned render state: x = 3-point texture filtering (R43).
-	// yz = the share of the gui raster the window shows (Core::gui_shown),
-	// w = 1 when crisp sprites are drawn apart (crisp.rs).
+	// yz = the share of the gui raster its target shows (Core::gui_shown).
 	chip: vec4<f32>,
 };
 
@@ -172,7 +171,7 @@ fn shadow_vs_main(
 		instance.model_matrix_3,
 	);
 	// a crisp sprite (crisp.rs) is on the screen, not in the scene
-	if (instance.look.z > 0. && globals.chip.w > 0.5) {
+	if (instance.effects.x > 0. && instance.look.z > 0.) {
 		return vec4<f32>(0., 0., 2., 1.);
 	}
 	let world_pos = w * vec4<f32>(position);
@@ -298,7 +297,7 @@ fn vs_common(
 
 	// A crisp sprite is drawn later, onto the finished frame: here every corner
 	// goes to one point past the far plane.
-	if (bb > 0. && instance.look.z > 0. && globals.chip.w > 0.5) {
+	if (bb > 0. && instance.look.z > 0.) {
 		out.proj_position = vec4<f32>(0., 0., 2., 1.);
 	}
 
@@ -538,7 +537,8 @@ fn gui_fs_main(in: GuiFrag) ->  @location(0) vec4<f32> {
 
 	// all of the raster, or with attr{crisp} the part inside the window, so
 	// each of its pixels covers whole window pixels
-	let p =in.uv*globals.chip.yz;
+	// (the sampler repeats, so never quite 1)
+	let p =min(in.uv*globals.chip.yz,vec2<f32>(0.99999));
 	let system=textureSample(t_diffuse, s_diffuse, p);
 	let primary=textureSample(primary, s_diffuse, p);
 	let secondary=textureSample(secondary, s_diffuse, p);
@@ -558,7 +558,7 @@ fn gui_fs_main(in: GuiFrag) ->  @location(0) vec4<f32> {
    return f_color;//vec4<f32>(in.pos.x/in.screen.x, in.pos.y/in.screen.y, 0., 1.0);
 }
 
-// Crisp sprites (crisp.rs): rects in window pixels, already whole.
+// Crisp sprites (crisp.rs): rects as shares of the target, on whole pixels.
 struct CrispFrag {
 	@builtin(position) pos: vec4<f32>,
 	@location(0) uv: vec2<f32>,
@@ -573,8 +573,7 @@ fn crisp_vs_main(
 	@location(2) tint: vec4<f32>
 ) -> CrispFrag {
 	let corner = vec2<f32>(f32(i & 1u), f32(i >> 1u));
-	let window = vec2<f32>(globals.adjustments[0][1], globals.adjustments[0][2]);
-	let p = (rect.xy + corner * rect.zw) / window;
+	let p = rect.xy + corner * rect.zw;
 	var out: CrispFrag;
 	out.pos = vec4<f32>(p.x * 2. - 1., 1. - p.y * 2., 0., 1.);
 	out.uv = uv_mod.xy + corner * uv_mod.zw;
@@ -643,8 +642,11 @@ fn post_vs_main(@builtin(vertex_index) in_vertex_index: u32) ->GuiFrag{
 }
 
 fn findSplit(uv: vec2<f32>, res2: vec2<f32>, offset: vec2<f32>,low_range:f32,high_range:f32,t:texture_2d<f32>,s:sampler) -> vec4<f32> {
-	let i: vec2<f32> =(offset+floor(uv*res2))/res2;
-	let tex= textureSampleLevel(t,s, i,0.);
+	// the scene has a pixel a cell (Gfx::grid): read it, not a point between two
+	let cell=offset+floor(uv*res2);
+	let i: vec2<f32> =cell/res2;
+	let size=vec2<i32>(textureDimensions(t));
+	let tex= textureLoad(t,clamp(vec2<i32>(cell),vec2<i32>(0),size-1),0);
 	if(i.x<0. || i.x>1.){
 	return vec4<f32>(0.,0.,0.,1.);
 	}
@@ -752,7 +754,7 @@ fn monitor(texture:texture_2d<f32>,samp:sampler,in_coords:vec2<f32>,adj:mat4x4<f
 			uv+=sin(min((iTime%1.),2.)*2000.)/(100.+9900.*(1.-glitchy));
 
 			//resolution factor
-			let res=min(resi,resolution.x);
+			let res=resi;
 			let res2=vec2<f32>(res,res/AR);
 			let res3=res2;
 			let res4=res2;

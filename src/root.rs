@@ -264,7 +264,7 @@ impl<'core> Core {
         let global = Global::new();
         let mut loggy = crate::log::Loggy::new();
         let psize = winit::dpi::PhysicalSize::new(1280, 960);
-        let gui_scaled = Gfx::compute_gui_size(&global.gui_params, psize, 1.);
+        let gui_scaled = Gfx::compute_gui_size(&global.gui_params, psize, 1., 1);
         println!("gui_scaled: {:?}", gui_scaled);
         let mut gui = Gui::new(&gfx, gui_pipeline, sky_pipeline, gui_scaled, &mut loggy);
 
@@ -719,6 +719,12 @@ impl<'core> Core {
         let win = [self.gfx.size.width.max(1), self.gfx.size.height.max(1)];
         let gui = [self.gui.size[0].max(1), self.gui.size[1].max(1)];
         if self.global.gui_params.crisp {
+            let g = &self.gfx;
+            let n = Gfx::crisp_px(&self.global.gui_params, g.size, g.scale, g.cell());
+            if win[0].div_ceil(n) == gui[0] && win[1].div_ceil(n) == gui[1] {
+                return [n as f32; 2];
+            }
+            // the raster is still the last size's, a resize on its way
             [
                 win[0].div_ceil(gui[0]) as f32,
                 win[1].div_ceil(gui[1]) as f32,
@@ -740,6 +746,18 @@ impl<'core> Core {
             self.gfx.size.width.max(1) as f32 / (self.gui.size[0].max(1) as f32 * s[0]),
             self.gfx.size.height.max(1) as f32 / (self.gui.size[1].max(1) as f32 * s[1]),
         ]
+    }
+
+    /// The point of the picture under a point of the window, both 0..1: the
+    /// same, unless the CRT is bending it. Pointers come in through this, so a
+    /// press lands on what is seen there.
+    #[cfg(feature = "headed")]
+    pub fn glass(&self, x: f32, y: f32) -> (f32, f32) {
+        let fx = &self.global.screen_effects;
+        if fx.modernize > 0. {
+            return (x, y);
+        }
+        crate::crisp::bend(glam::vec2(x, y), fx.corner_harshness, fx.corner_ease).into()
     }
 
     /// Which bundle `id` is allowed to edit, and the directory it lives in — `None`

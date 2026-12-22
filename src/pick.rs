@@ -93,7 +93,6 @@ pub fn pick(core: &Core, bundle: u8, tiles: bool, ray: (Vec3, Vec3)) -> Option<P
     let (origin, dir) = ray;
     let view = core.global.last_cam_matrices.map(|m| m.1)?;
     let mut hits: Vec<RawHit> = Vec::new();
-    let crisp = crate::crisp::on(core);
 
     if let Some(b) = core.ent_manager.bundles.get(&bundle) {
         for (eref, ent, uni) in b.array.iter() {
@@ -109,7 +108,7 @@ pub fn pick(core: &Core, bundle: u8, tiles: bool, ray: (Vec3, Vec3)) -> Option<P
             let model_mat = Mat4::from_cols_array_2d(&u.model);
             let uv_mod = Vec4::from_array(u.uv_mod);
             let kind = PickKind::Ent { id, asset };
-            if crisp && crate::crisp::scale(&u) > 0. {
+            if crate::crisp::scale(&u) > 0. {
                 if let Some(h) = crisp_hit(core, origin, dir, &u) {
                     hits.push(RawHit { kind, ..h });
                 }
@@ -362,7 +361,7 @@ fn billboard_hit(
     })
 }
 
-/// A crisp sprite, in the window rectangle it is drawn in (crisp.rs). The hit
+/// A crisp sprite, in the rectangle it is drawn in (crisp.rs). The hit
 /// point is where the ray passes the sprite's depth.
 fn crisp_hit(
     core: &Core,
@@ -375,9 +374,10 @@ fn crisp_hit(
     let win = vec2(core.gfx.size.width as f32, core.gfx.size.height as f32);
     let dim = core.tex_manager.atlas_dim;
     let atlas = vec2(dim.x as f32, dim.y as f32);
-    let (r, _) = crate::crisp::rect(clip, u, atlas, win)?;
+    let across = core.gfx.grid().across;
+    let (r, _) = crate::crisp::rect(clip, u, atlas, win, across)?;
     let ndc = clip.project_point3(origin + dir * 16.);
-    let p = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * win;
+    let p = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * across;
     let uv = (p - vec2(r.x, r.y)) / vec2(r.z, r.w);
     if uv.x < 0. || uv.y < 0. || uv.x >= 1. || uv.y >= 1. {
         return None;

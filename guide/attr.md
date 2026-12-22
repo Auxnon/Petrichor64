@@ -11,7 +11,7 @@ Tweak monitor properties, lock mouse, disable console, etc. If there's a global 
 
 **Monitor**
 
-- resolution: number - CRT screen resolution works off a single value to auto determine aspect ratio based on window size. Can differ from render pipeline's resolution. From an overlay it holds only while that overlay is awake: the app's own comes back when the overlay sleeps or closes, or when it sets `resolution=0`. The source editor uses this to render at the window's own width, so its letters stay sharp.
+- resolution: number - CRT screen resolution works off a single value to auto determine aspect ratio based on window size. Can differ from render pipeline's resolution. With the CRT on it is about how many cells the tube is across: each is the nearest whole number of window pixels, before the tube bends them (320 in a 1244 pixel window: 311 cells, 4 pixels each). From an overlay it holds only while that overlay is awake: the app's own comes back when the overlay sleeps or closes, or when it sets `resolution=0`. The source editor uses this to render at the window's own width, so its letters stay sharp.
 - curvature: number
 - flatness: number
 - dark: number
@@ -28,7 +28,7 @@ Tweak monitor properties, lock mouse, disable console, etc. If there's a global 
 - mouse_grab: boolean - First person style mouse grab, ungrabs while console is open
 - size: integer[] - Integer array. Force the window to a certain size, this is logically based and not physically
 - gui_px: number - one gui pixel is this many logical pixels (CSS pixels on the web, dp on Android), so a bigger window gets a finer gui (`gui.w`, `gui.h` follow); never coarser than the default 320x240. 0, the default, keeps 320x240 at any window size
-- crisp: boolean - make every gui pixel the same size. The gui is normally stretched to fit the window, so where the two don't divide evenly some of its pixels come out a window pixel wider or taller than their neighbours. With `crisp` a gui pixel is the largest whole number of window pixels that still leaves at least the size it would have had, and what doesn't divide is cut off the last column and row. `gui.w` and `gui.h` grow a little to suit (a 1244x764 window: 415x255 rather than 390x240), so lay out from them. The app's to set; from an overlay it does nothing. Off by default, and back off when another app loads. For a sprite in the 3D scene see `crisp` in [entity](#entity)
+- crisp: boolean - make every gui pixel the same size. The gui is normally stretched to fit the window, so where the two don't divide evenly some of its pixels come out a window pixel wider or taller than their neighbours. With `crisp` a gui pixel is the largest whole number of window pixels that still leaves at least the size it would have had, and what doesn't divide is cut off the last column and row. `gui.w` and `gui.h` grow a little to suit (a 1244x764 window: 415x255 rather than 390x240), so lay out from them. The app's to set; from an overlay it does nothing. With the CRT on a gui pixel is also a whole number of its cells, never less than one, so a coarse `resolution` can leave the gui smaller than its usual 320x240. Off by default, and back off when another app loads. For a sprite in the 3D scene see `crisp` in [entity](#entity)
 
 **Misc**
 

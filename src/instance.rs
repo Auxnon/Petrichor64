@@ -191,7 +191,7 @@ impl Instance {
                     x,
                     y,
                     ..
-                } => Some((x / w, y / h)),
+                } => Some(core.glass(x / w, y / h)),
                 _ => None,
             };
             if let Some((x, y)) = at {
@@ -240,8 +240,7 @@ impl Instance {
                 b[250] = logo;
             }
             Input::PointerMoved { x, y } => {
-                core.global.mouse_pos.x = x / w;
-                core.global.mouse_pos.y = y / h;
+                core.global.mouse_pos = core.glass(x / w, y / h).into();
             }
             // Summed: several can land between two ticks, and the tick resets
             // it after Lua has read it.
@@ -285,11 +284,12 @@ impl Instance {
                 pressure,
             } => {
                 let down = matches!(phase, TouchPhase::Start | TouchPhase::Move);
+                let (gx, gy) = core.glass(x / w, y / h);
                 core.global.track_touch(
                     crate::global::Touching {
                         id,
-                        x: x / w,
-                        y: y / h,
+                        x: gx,
+                        y: gy,
                         pen,
                         pressure,
                     },
@@ -304,16 +304,14 @@ impl Instance {
                             // a tap look like a flick to anything reading `mus`
                             // delta.
                             self.touch_last = Some((x, y));
-                            core.global.mouse_pos.x = x / w;
-                            core.global.mouse_pos.y = y / h;
+                            core.global.mouse_pos = core.glass(x / w, y / h).into();
                             core.global.mouse_buttons[0] = 1.0;
                             core.global.mouse_tap[0] = true;
                         }
                     }
                     TouchPhase::Move => {
                         if self.primary_touch == Some(id) {
-                            core.global.mouse_pos.x = x / w;
-                            core.global.mouse_pos.y = y / h;
+                            core.global.mouse_pos = core.glass(x / w, y / h).into();
                             // Accumulated, in pixels, to match pointer deltas.
                             if let Some((lx, ly)) = self.touch_last {
                                 core.global.mouse_delta.x += x - lx;

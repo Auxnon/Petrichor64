@@ -68,8 +68,13 @@ pub struct Gfx<'w> {
     pub gui_overlay_pipeline: wgpu::RenderPipeline,
     /// Whole-pixel sprites onto the finished frame (crisp.rs).
     pub crisp_pipeline: wgpu::RenderPipeline,
+    /// The same into the scene, for the CRT pass to bend with the rest.
+    pub crisp_scene_pipeline: wgpu::RenderPipeline,
     /// The `crt_resolution` that `render_size` was last derived from.
     render_res: f32,
+    /// The CRT pass is on, so the scene's pixels are the tube's cells: a whole
+    /// number of window pixels each (`grid`).
+    crt: bool,
     /// The atlas's (mag, min) nearest filtering as `set_filter_mode` last set
     /// it, so a restored device gets the same chip look.
     filter: Option<(bool, bool)>,
@@ -863,7 +868,8 @@ impl<'w> Gfx<'w> {
             ..Default::default()
         });
 
-        let crisp_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let crisp_pipeline_for = |depth_stencil: Option<wgpu::DepthStencilState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             cache: None,
             label: Some("Crisp Sprite Pipeline"),
             layout: Some(&sky_pipeline_layout),
@@ -887,11 +893,20 @@ impl<'w> Gfx<'w> {
                 topology: wgpu::PrimitiveTopology::TriangleStrip,
                 ..Default::default()
             },
-            // drawn in the post pass, which has no depth attachment
-            depth_stencil: None,
+            depth_stencil,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-        });
+        })
+        };
+        // the post pass has no depth attachment, the scene's passes do
+        let crisp_pipeline = crisp_pipeline_for(None);
+        let crisp_scene_pipeline = crisp_pipeline_for(Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }));
 
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             cache: None,
@@ -958,10 +973,12 @@ impl<'w> Gfx<'w> {
                 size,
                 render_size: size,
                 render_res: 0.,
+                crt: false,
                 filter: None,
                 submitted: std::cell::Cell::new(false),
                 gui_overlay_pipeline,
                 crisp_pipeline,
+                crisp_scene_pipeline,
                 depth_texture: depth.1,
                 uniform_buf,
                 uniform_alignment,
@@ -997,23 +1014,62 @@ impl<'w> Gfx<'w> {
         gui_params: &GuiParams,
         new_size: PhysicalSize<u32>,
         scale: f64,
+        cell: u32,
     ) -> (u32, u32) {
-        let size = Self::stretched_gui_size(gui_params, new_size, scale);
         if gui_params.crisp {
-            Self::crisp_gui_size(size, new_size)
+            // Rounded up: the last column and row may hang off the right and
+            // bottom edges, cut short there, so no other pixel is uneven.
+            let n = Self::crisp_px(gui_params, new_size, scale, cell);
+            let (w, h) = (new_size.width.max(1), new_size.height.max(1));
+            (w.div_ceil(n), h.div_ceil(n))
         } else {
-            size
+            Self::stretched_gui_size(gui_params, new_size, scale)
         }
     }
 
-    /// The raster at the largest whole number of window pixels a gui pixel
-    /// that still gives at least `size`, rounded up: its last column and row
-    /// may hang off the right and bottom edges, cut short there, so that no
-    /// other pixel has to be uneven. `Core::gui_scale` finds the number again.
-    fn crisp_gui_size(size: (u32, u32), window: PhysicalSize<u32>) -> (u32, u32) {
-        let (w, h) = (window.width.max(1), window.height.max(1));
-        let n = (w / size.0.max(1)).min(h / size.1.max(1)).max(1);
-        (w.div_ceil(n), h.div_ceil(n))
+    /// Window pixels a crisp gui pixel: the largest whole number that still
+    /// gives at least the stretched size, and with the CRT on a whole number
+    /// of its cells (`cell` window pixels each, 1 without it). A gui finer than
+    /// the tube couldn't be drawn evenly, so there it is never under one cell,
+    /// though that can leave it smaller than the stretched size.
+    pub fn crisp_px(
+        gui_params: &GuiParams,
+        window: PhysicalSize<u32>,
+        scale: f64,
+        cell: u32,
+    ) -> u32 {
+        let size = Self::stretched_gui_size(gui_params, window, scale);
+        let n = (window.width / size.0.max(1)).min(window.height / size.1.max(1));
+        let cell = cell.max(1);
+        (n / cell).max(1) * cell
+    }
+
+    /// Window pixels a cell of the CRT, at the middle of the tube: `resolution`
+    /// cells across, to the nearest whole pixel. 1 with the CRT off.
+    pub fn cell_px(crt: bool, crt_resolution: f32, window: PhysicalSize<u32>) -> u32 {
+        if crt && crt_resolution.is_finite() && crt_resolution >= 1. {
+            ((window.width.max(1) as f32 / crt_resolution).round() as u32).max(1)
+        } else {
+            1
+        }
+    }
+
+    /// `cell_px` as things stand.
+    pub fn cell(&self) -> u32 {
+        Self::cell_px(self.crt, self.render_res, self.size)
+    }
+
+    /// The pixels the scene, the gui and crisp sprites line up on.
+    pub fn grid(&self) -> crate::crisp::Grid {
+        let win = glam::vec2(self.size.width.max(1) as f32, self.size.height.max(1) as f32);
+        if !self.crt {
+            return crate::crisp::Grid { across: win, target: win };
+        }
+        let target = glam::vec2(self.render_size.width as f32, self.render_size.height as f32);
+        let across = win / self.cell() as f32;
+        // Mid-resize the scene is still the old window's: stretched till then.
+        let across = if across.ceil() == target { across } else { target };
+        crate::crisp::Grid { across, target }
     }
 
     fn stretched_gui_size(
@@ -1186,6 +1242,7 @@ impl<'w> Gfx<'w> {
     pub fn adopt(&mut self, old: &Gfx, gui_params: &GuiParams) -> (u32, u32) {
         self.set_config_size(old.size);
         self.render_res = old.render_res;
+        self.crt = old.crt;
         if let Some((mag, min)) = old.filter {
             self.set_filter_mode(mag, min);
         }
@@ -1209,7 +1266,7 @@ impl<'w> Gfx<'w> {
             }
         }
         self.rebuild_scene_targets();
-        Self::compute_gui_size(gui_params, new_size, self.scale)
+        Self::compute_gui_size(gui_params, new_size, self.scale, self.cell())
     }
 
     /// The scene's resolution for a `crt_resolution` and a window size:
@@ -1249,17 +1306,36 @@ impl<'w> Gfx<'w> {
         size
     }
 
-    pub fn set_render_resolution(&mut self, crt_resolution: f32) {
-        if crt_resolution != self.render_res {
-            self.render_res = crt_resolution;
-            self.rebuild_scene_targets();
+    /// True when it changed the size of the CRT's cells, which a crisp gui is
+    /// sized by.
+    pub fn set_render_resolution(&mut self, crt_resolution: f32, crt: bool) -> bool {
+        if crt_resolution == self.render_res && crt == self.crt {
+            return false;
         }
+        let cell = self.cell();
+        self.render_res = crt_resolution;
+        self.crt = crt;
+        self.rebuild_scene_targets();
+        self.cell() != cell
+    }
+
+    /// The scene's resolution under the CRT: a pixel a cell, rounded up, so
+    /// the last column and row may hang off the window's edges.
+    fn crt_size(cell: u32, window: PhysicalSize<u32>) -> PhysicalSize<u32> {
+        PhysicalSize::new(
+            window.width.max(1).div_ceil(cell),
+            window.height.max(1).div_ceil(cell),
+        )
     }
 
     /// Re-make the scene's colour (`post`) and depth targets at `render_size`,
     /// recomputed from the window size and `render_res`.
     fn rebuild_scene_targets(&mut self) {
-        let rs = Self::internal_size(self.render_res, self.size);
+        let rs = if self.crt {
+            Self::crt_size(self.cell(), self.size)
+        } else {
+            Self::internal_size(self.render_res, self.size)
+        };
         if rs != self.render_size {
             let msg = format!(
                 "scene renders at {}x{} for a {}x{} window",
@@ -1546,7 +1622,7 @@ mod tests {
     #[test]
     fn a_crisp_gui_pixel_is_a_whole_number_of_window_pixels() {
         let mut p = GuiParams::new();
-        let size = |p: &GuiParams, w, h| Gfx::compute_gui_size(p, PhysicalSize::new(w, h), 1.);
+        let size = |p: &GuiParams, w, h| Gfx::compute_gui_size(p, PhysicalSize::new(w, h), 1., 1);
         // stretched: 1244 / 390 is 3.19 pixels, some 3 wide and some 4
         assert_eq!(size(&p, 1244, 764), (390, 240));
         p.crisp = true;
@@ -1563,6 +1639,28 @@ mod tests {
         // with gui_px it's the finer gui that is evened out
         p.px = 2.;
         assert_eq!(size(&p, 1244, 764), (622, 382));
+    }
+
+    #[test]
+    fn under_the_crt_everything_is_whole_cells_and_cells_whole_pixels() {
+        for (w, h) in [(1244, 764), (1920, 1080), (720, 1561), (2560, 1440), (330, 250)] {
+            let win = PhysicalSize::new(w, h);
+            for res in [100., 240., 320., 480., 720., 5000.] {
+                let cell = Gfx::cell_px(true, res, win);
+                let scene = Gfx::crt_size(cell, win);
+                // a pixel a cell, covering the window
+                assert!(scene.width * cell >= w && scene.width * cell - w < cell);
+                assert!(scene.height * cell >= h && scene.height * cell - h < cell);
+                let mut p = GuiParams::new();
+                p.crisp = true;
+                assert_eq!(Gfx::crisp_px(&p, win, 1., cell) % cell, 0, "{w}x{h} {res}");
+            }
+        }
+        let win = PhysicalSize::new(1244, 764);
+        assert_eq!(Gfx::cell_px(true, 320., win), 4);
+        assert_eq!(Gfx::cell_px(true, 720., win), 2);
+        // the LCD has none
+        assert_eq!(Gfx::cell_px(false, 320., win), 1);
     }
 
     #[test]

@@ -201,9 +201,23 @@ shows only the part inside the window (`Core::gui_shown`, in `chip.yz`), so a
 It is the app's alone: the raster is shared with its overlays.
 
 `ent.crisp` sprites (`look.z`) are left out of the scene (`vs_common` throws
-them past the far plane while `chip.w` is set) and drawn in the post pass from
-`crisp::quads`, before the gui. `crisp::rect` is the one place their rectangle
-is worked out: `pick.rs` uses it too. With the CRT on they are ordinary sprites.
+them past the far plane) and drawn from `crisp::quads`, before the gui: in the
+post pass, or with the CRT on into the scene, so the tube bends them.
+`crisp::rect` is the one place their rectangle is worked out: `pick.rs` uses it
+too.
+
+With the CRT on, the tube's cells are the grid. `Gfx::cell_px` is a whole number
+of window pixels, the scene renders at a pixel a cell (`crt_size`, rounded up),
+`monitor` reads it with `textureLoad`, and a crisp gui pixel is a whole number
+of cells (`Gfx::crisp_px`). `Gfx::grid` has the sizes; the scene can reach past
+the window by part of a cell, so its projection goes through `Grid::fit` while
+`last_cam_matrices` stays the window's. `crisp::bend` is `monitor`'s curve in
+Rust, and `Instance::input` puts every pointer position through it
+(`Core::glass`): change the two together (`crisp_lines_up_with_the_crt` in
+`tests/host.rs` compares them).
+
+`debug/` holds apps for looking at the engine itself, run by path and never
+built in: `chor debug/monitor` has the warp, crisp and resolution on a panel.
 
 ## Overlays hand over and borrow resolution (`app.tool`, `Core::overlay_res`)
 
