@@ -1421,7 +1421,7 @@ fn format_error_string(s: String) -> String {
 /// A gamepad button's new value, 0 to 1, in the slot `btn` and `abtn` read.
 /// gilrs calls the bumpers `LeftTrigger` and `RightTrigger`, and the triggers
 /// the same with a 2.
-#[cfg(all(feature = "headed", not(target_arch = "wasm32")))]
+#[cfg(feature = "headed")]
 fn set_button(pad: &mut Pad, button: Button, value: f32) {
     // a trigger at rest can read a little over nothing
     let v = if value < 0.05 { 0. } else { value };
