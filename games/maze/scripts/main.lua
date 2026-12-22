@@ -1,6 +1,6 @@
 sky:fill("FF0")
 
-attr { modernize = false, glitch = { 0.1, 0.5, 0 }, curvature = 0.97, resolution = 480 }
+attr { modernize = false, noise = 0.1, warp = 0.4, resolution = 480 }
 
 board_size = 2
 function tern(a, b, c)

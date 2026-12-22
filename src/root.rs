@@ -208,25 +208,21 @@ pub fn apply_monitor(global: &mut Global, monitor_id: u8) {
     match monitor_id {
         1 => {
             // Slot (slot-mask CRT): softer consumer-set look.
-            global.screen_effects.modernize = 0.;
-            global.screen_effects.corner_harshness = 1.2;
-            global.screen_effects.corner_ease = 3.5;
-            global.screen_effects.dark_factor = 0.5;
-            global.screen_effects.low_range = 0.05;
-            global.screen_effects.high_range = 0.6;
-            global.screen_effects.glitchiness = [0.16, 0., 0.04];
-            global.screen_effects.lumen_threshold = 0.2;
+            let fx = &mut global.screen_effects;
+            fx.modernize = 0.;
+            fx.warp = 0.7;
+            fx.noise = 0.16;
+            fx.glow = 0.5;
+            fx.gain = 1.;
         }
         2 => {
             // Grille (aperture-grille CRT): crisp/punchy pro look.
-            global.screen_effects.modernize = 0.;
-            global.screen_effects.corner_harshness = 0.4;
-            global.screen_effects.corner_ease = 5.0;
-            global.screen_effects.dark_factor = 0.25;
-            global.screen_effects.low_range = 0.03;
-            global.screen_effects.high_range = 0.5;
-            global.screen_effects.glitchiness = [0.05, 0., 0.01];
-            global.screen_effects.lumen_threshold = 0.15;
+            let fx = &mut global.screen_effects;
+            fx.modernize = 0.;
+            fx.warp = 0.1;
+            fx.noise = 0.;
+            fx.glow = 0.25;
+            fx.gain = 1.1;
         }
         _ => {
             // LCD: modernize>0 bypasses the CRT pass entirely.
@@ -264,8 +260,9 @@ impl<'core> Core {
         let mut ent_manager = EntManager::new(&gfx.device);
         let global = Global::new();
         let mut loggy = crate::log::Loggy::new();
-        let psize = winit::dpi::PhysicalSize::new(1280, 960);
-        let gui_scaled = Gfx::compute_gui_size(&global.gui_params, psize, 1., 1);
+        // the target's own size: a hosted instance hears of no resize before
+        // its first frame
+        let gui_scaled = Gfx::compute_gui_size(&global.gui_params, gfx.size, gfx.scale, gfx.cell());
         println!("gui_scaled: {:?}", gui_scaled);
         let mut gui = Gui::new(&gfx, gui_pipeline, sky_pipeline, gui_scaled, &mut loggy);
 
@@ -608,22 +605,6 @@ impl<'core> Core {
             _ => vec![],
         }
     }
-    pub fn val2vec3(val: &ValueMap) -> [f32; 3] {
-        match val {
-            ValueMap::Array(a) => match a.len() {
-                1 => [Self::val2float(&a[0]), 0., 0.],
-                2 => [Self::val2float(&a[0]), Self::val2float(&a[1]), 0.],
-                3 => [
-                    Self::val2float(&a[0]),
-                    Self::val2float(&a[1]),
-                    Self::val2float(&a[2]),
-                ],
-                _ => [0., 0., 0.],
-            },
-            ValueMap::Float(f) => [*f, 0., 0.],
-            _ => [0., 0., 0.],
-        }
-    }
     pub fn val2string(val: &ValueMap) -> Option<&String> {
         match val {
             ValueMap::String(s) => Some(s),
@@ -758,7 +739,7 @@ impl<'core> Core {
         if fx.modernize > 0. {
             return (x, y);
         }
-        crate::crisp::bend(glam::vec2(x, y), fx.corner_harshness, fx.corner_ease).into()
+        crate::crisp::bend(glam::vec2(x, y), fx.warp).into()
     }
 
     /// Which bundle `id` is allowed to edit, and the directory it lives in — `None`

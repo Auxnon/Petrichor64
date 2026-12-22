@@ -194,7 +194,7 @@ reload untouched; don't reintroduce a global model or atlas reset there.
 
 ## Whole pixels (`src/crisp.rs`, `attr{crisp}`)
 
-Two separate things. `attr{crisp=true}` sizes the gui raster to
+Two separate things. `attr{crisp}`, on unless an app sets it false, sizes the gui raster to
 `ceil(window / n)` for a whole n (`Gfx::crisp_gui_size`) and `gui_fs_main`
 shows only the part inside the window (`Core::gui_shown`, in `chip.yz`), so a
 0..1 pointer position times the gui's size must also be scaled by `gui_shown`.
@@ -211,13 +211,18 @@ of window pixels, the scene renders at a pixel a cell (`crt_size`, rounded up),
 `monitor` reads it with `textureLoad`, and a crisp gui pixel is a whole number
 of cells (`Gfx::crisp_px`). `Gfx::grid` has the sizes; the scene can reach past
 the window by part of a cell, so its projection goes through `Grid::fit` while
-`last_cam_matrices` stays the window's. `crisp::bend` is `monitor`'s curve in
-Rust, and `Instance::input` puts every pointer position through it
+`last_cam_matrices` stays the window's. `crisp::bend` is `bend` in
+`crt.wgsl` in Rust, and `Instance::input` puts every pointer position through it
 (`Core::glass`): change the two together (`crisp_lines_up_with_the_crt` in
 `tests/host.rs` compares them).
 
+The CRT is `src/shaders/crt.wgsl`, a module of its own (`post.rs`), with
+`attr{warp, noise, glow, gain}` kept in range by `ScreenBinds::look`. `glow_fs`
+first blurs the scene onto a target 112 pixels wide, which `monitor` reads once
+a pixel for both the halo and the light on the frame; it's skipped at `glow=0`.
+
 `debug/` holds apps for looking at the engine itself, run by path and never
-built in (`chor debug/monitor`): `monitor` (CRT warp, crisp, resolution),
+built in (`chor debug/monitor`): `monitor` (the CRT's settings, crisp, resolution),
 `light` (`lum`, `shdw`, `fog`, `gour`), `chip`, `sound` and `input`. All but
 `monitor` share `kit.lua` (buttons, sliders), a copy in each: change them
 together.

@@ -956,10 +956,8 @@ impl<'w> Gfx<'w> {
             (size.width, size.height),
             format,
             &device,
-            &shader,
             &main_layout,
             &uniform_buf,
-            // main_uniform_size,
         );
 
         (
@@ -1622,6 +1620,7 @@ mod tests {
     #[test]
     fn a_crisp_gui_pixel_is_a_whole_number_of_window_pixels() {
         let mut p = GuiParams::new();
+        p.crisp = false;
         let size = |p: &GuiParams, w, h| Gfx::compute_gui_size(p, PhysicalSize::new(w, h), 1., 1);
         // stretched: 1244 / 390 is 3.19 pixels, some 3 wide and some 4
         assert_eq!(size(&p, 1244, 764), (390, 240));

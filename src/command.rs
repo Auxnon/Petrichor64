@@ -5807,9 +5807,9 @@ async fn async_load_app(
     #[cfg(feature = "headed")]
     if !overlay {
         let p = &mut core.global.gui_params;
-        if p.px != 0. || p.crisp {
+        if p.px != 0. || !p.crisp {
             p.px = 0.;
-            p.crisp = false;
+            p.crisp = true;
             core.debounced_resize();
         }
     }

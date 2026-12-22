@@ -562,10 +562,12 @@ impl Gui {
         let rows = match &self.chrome {
             Some(c) if c.open => {
                 let fit = crate::strip::top(c).saturating_sub(top) / (LETTER_SIZE + 2);
-                rows.min(fit.saturating_sub(1)).max(2)
+                rows.min(fit.saturating_sub(1))
             }
             _ => rows,
         };
+        // a small window still has a line of log and the prompt
+        let rows = rows.max(2);
         let wide = self.size[0].saturating_sub(left + right);
         ((wide / (LETTER_SIZE + 1)).saturating_sub(2).max(1), rows)
     }

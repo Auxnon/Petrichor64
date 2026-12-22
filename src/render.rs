@@ -234,17 +234,17 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
         gfx.size.height as f32,
         // the CRT's cells across the window
         core.gfx.grid().across.x,
-        core.global.screen_effects.corner_harshness,
-        core.global.screen_effects.corner_ease,
-        core.global.screen_effects.glitchiness[0],
-        core.global.screen_effects.lumen_threshold,
-        core.global.screen_effects.dark_factor,
-        core.global.screen_effects.low_range,
-        core.global.screen_effects.high_range,
+        core.global.screen_effects.warp,
+        core.global.screen_effects.noise,
+        core.global.screen_effects.glow,
+        core.global.screen_effects.gain,
+        0.,
+        0.,
+        0.,
         core.global.screen_effects.modernize,
         core.global.gui_params.resolution.0 as f32,
         core.global.gui_params.resolution.1 as f32,
-        core.global.screen_effects.glitchiness[1],
+        0.,
         core.global.screen_effects.vertex_snap,
     ];
     let specs: [f32; 4] = [
@@ -652,6 +652,25 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
         (None, crate::gfx::Target::Texture { texture, .. }) => texture,
         (None, _) => &gfx.post.post_texture,
     };
+    if crt && core.global.screen_effects.glow > 0. {
+        let mut glow_pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("Glow Pass"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                depth_slice: None,
+                view: &gfx.post.glow_view,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Color::BLACK),
+                    store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            ..Default::default()
+        });
+        glow_pass.set_pipeline(&gfx.post.glow_pipeline);
+        glow_pass.set_bind_group(0, &gfx.post.post_bind_group, &[]);
+        glow_pass.draw(0..4, 0..1);
+    }
     encoder.push_debug_group("Post Render");
     {
         let mut post_pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -672,6 +691,7 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
         {
             post_pass.set_pipeline(&gfx.post.post_pipeline);
             post_pass.set_bind_group(0, &gfx.post.post_bind_group, &[]);
+            post_pass.set_bind_group(1, &gfx.post.glow_bind_group, &[]);
             post_pass.draw(0..4, 0..1);
         }
         if !crt {

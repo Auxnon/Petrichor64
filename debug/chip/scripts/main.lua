@@ -7,7 +7,7 @@
 --   the ramps    smooth shades: the R30 dithers them to 15-bit colour
 --   the big card a few huge texels: hard edges, or the R43's 3-point smear
 
-C = { chip = "r00", mon = "lcd", crisp = false, move = true, auto = false, t = 0, slow = 0 }
+C = { chip = "r00", mon = "lcd", crisp = true, move = true, auto = false, t = 0, slow = 0 }
 
 function main()
 	local im = img(32, 32)

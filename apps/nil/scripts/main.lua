@@ -1,6 +1,6 @@
--- Codex 3.0.0 "Artichoke"
+-- Codex 4.0.0 "Asparagus"
 sky:fill('303')
-attr { modernize = 0, glitch = { .5, .12 }, resolution = 720 }
+attr { modernize = 0, noise = .5, resolution = 720 }
 
 function main()
     t = 0

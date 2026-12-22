@@ -12,15 +12,15 @@ Selects a CRT/LCD look for the final image — named after the underlying displa
 
 - `"lcd"` — modern flat panel (default). Clean, no CRT artifacts.
 - `"slot"` — slot-mask tube (Commodore-1084-ish). A softer, mid-ground CRT look:
-  visible curvature, scanlines, some color bleed and glitch.
-- `"grille"` — aperture-grille tube (Trinitron/PVM-ish). Crisp, punchy, low
-  curvature and glitch — the "professional monitor" end of CRT looks.
+  visible curvature, scanlines, glow and a little noise.
+- `"grille"` — aperture-grille tube (Trinitron/PVM-ish). Sharp, bright, nearly
+  flat and with no noise — the "professional monitor" end of CRT looks.
 
 Called with no argument, returns the current preset as a lowercase string.
 
 Pairs with `chip()`, which controls the render *pipeline* (vertex/texture
 behavior) independently of the monitor. Any individual `attr{}` field
-(`curvature`, `dark`, `bleed`, `glitch`, etc.) can still be hand-tuned after
+(`warp`, `noise`, `glow`, `gain`) can still be hand-tuned after
 picking a monitor — the preset just sets sane starting values.
 
 Resets to `"lcd"` on every app load, same as every other screen effect.

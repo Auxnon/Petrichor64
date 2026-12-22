@@ -3794,6 +3794,9 @@ impl Core {
         for (k, v) in table.iter() {
             #[cfg(feature = "headed")]
             match k.as_str() {
+                "warp" | "noise" | "glow" | "gain" => {
+                    self.global.screen_effects.look(k, Self::val2float(v));
+                }
                 // an overlay's is its own, for while it's up: it never
                 // overwrites the app's (0 hands the app's back)
                 "resolution" if self.bundle_manager.is_overlay(id) => {
@@ -3801,13 +3804,6 @@ impl Core {
                     self.overlay_res = (res >= 1.).then_some((id, res));
                 }
                 "resolution" => self.global.screen_effects.crt_resolution = Self::val2float(v),
-                "curvature" => self.global.screen_effects.corner_harshness = Self::val2float(v),
-                "flatness" => self.global.screen_effects.corner_ease = Self::val2float(v),
-                "dark" => self.global.screen_effects.dark_factor = Self::val2float(v),
-                "bleed" => self.global.screen_effects.lumen_threshold = Self::val2float(v),
-                "glitch" => self.global.screen_effects.glitchiness = Self::val2vec3(v),
-                "high" => self.global.screen_effects.high_range = Self::val2float(v),
-                "low" => self.global.screen_effects.low_range = Self::val2float(v),
                 "modernize" => self.global.screen_effects.modernize = Self::val2float(v),
                 "fog" => self.global.screen_effects.fog = Self::val2float(v),
                 "gui_px" => {
@@ -3862,7 +3858,12 @@ impl Core {
                     }
                 }
 
-                _ => {}
+                _ => {
+                    if let Some(new) = crate::post::ScreenBinds::renamed(k) {
+                        let msg = format!("!!attr{{{k}}} is gone: see {new}, 0 to 1, in help attr");
+                        self.loggy.log(crate::log::LogType::LuaError, &msg);
+                    }
+                }
             }
             #[cfg(not(feature = "headed"))]
             match k.as_str() {

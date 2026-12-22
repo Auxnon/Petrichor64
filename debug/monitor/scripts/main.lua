@@ -2,9 +2,12 @@
 -- them by. Run it with `chor debug/monitor`.
 --
 --   WARP    how far the picture bends, 0 to 100%
+--   GLOW    light round bright things and on the frame
+--   NOISE   static, colour drift and the rolling band (with STILL off)
+--   GAIN    brightness, 0 to 200%
 --   CRISP   attr{crisp} for the gui, ent.crisp for the three sprites
 --   CRT     the CRT pass on, or the flat LCD
---   STILL   no flicker or colour drift, so pixels can be compared
+--   STILL   no noise, so pixels can be compared
 --   GRID    a line every 16 gui pixels
 --   - +     attr{resolution}: how many cells the tube is across, and the
 --           window pixels each one is (before it bends)
@@ -13,24 +16,16 @@
 -- The cross is drawn at mus(): it should sit under the real pointer however
 -- far the picture bends.
 
-V = { warp = 0.5, crisp = true, crt = true, still = true, grid = true, res = 3 }
+V = { warp = 0.5, glow = 0.5, noise = 0.2, gain = 1, crisp = true, crt = true, still = true, grid = true, res = 3 }
 RES = { 160, 240, 320, 480, 720, 1080 }
-UI = { drag = false, was = false, keys = {}, m = nil }
--- the curvature at 100%. The bend grows with its eighth power, so the slider
--- takes the eighth root to feel even.
-MAX_CURVE = 1.25
-
+UI = { drag = nil, was = false, keys = {}, m = nil }
 function apply()
-	local curve = 0
-	if V.warp > 0 then
-		curve = MAX_CURVE * V.warp ^ 0.125
-	end
-	local shake = V.still and { 0, 0, 0 } or { 0.12, 0, 0.02 }
 	attr {
 		modernize = not V.crt,
-		curvature = curve,
-		flatness = 4,
-		glitch = shake,
+		warp = V.warp,
+		noise = V.still and 0 or V.noise,
+		glow = V.glow,
+		gain = V.gain,
 		resolution = RES[V.res],
 		crisp = V.crisp,
 	}
@@ -135,10 +130,16 @@ function flip(k)
 	apply()
 end
 
-function set_warp(v)
+function set(k, v)
 	v = mid_of(v, 0, 1)
-	if v ~= V.warp then
-		V.warp = v
+	if k == "gain" then
+		v = v * 2
+	end
+	if v ~= V[k] then
+		V[k] = v
+		if k == "noise" then
+			V.still = false
+		end
 		apply()
 	end
 end
@@ -157,10 +158,10 @@ end
 
 function keys()
 	if key("left") then
-		set_warp(V.warp - 0.01)
+		set("warp", V.warp - 0.01)
 	end
 	if key("right") then
-		set_warp(V.warp + 0.01)
+		set("warp", V.warp + 0.01)
 	end
 	if tap("up") then
 		step_res(1)
@@ -191,30 +192,35 @@ function grid_lines()
 	end
 end
 
-function slider(x, y, w)
-	gui:text("WARP", x, y + 2, "fff")
-	local sx = x + 38
-	local sw = w - 38 - 38
-	if UI.click and inside(sx - 4, y - 2, sw + 8, 16) then
-		UI.drag = true
+function slider(k, x, y, w)
+	gui:text(string.upper(k), x, y + 2, "fff")
+	local sx = x + 46
+	local sw = w - 46 - 38
+	if UI.click and inside(sx - 4, y - 1, sw + 8, 14) then
+		UI.drag = k
 	end
 	if not UI.m.m1 then
-		UI.drag = false
+		UI.drag = nil
 	end
-	if UI.drag then
-		set_warp((UI.x - sx) / (sw - 1))
+	if UI.drag == k then
+		set(k, (UI.x - sx) / (sw - 1))
 	end
-	local at = flr(V.warp * (sw - 1))
+	local share = k == "gain" and V.gain / 2 or V[k]
+	local at = flr(share * (sw - 1))
 	gui:rect(sx, y + 5, sw, 2, "345")
 	gui:rect(sx, y + 5, at, 2, "fd4")
-	gui:rect(sx + at - 2, y, 5, 12, UI.drag and "fff" or "fd4")
-	gui:text(flr(V.warp * 100 + 0.5) .. "%", sx + sw + 6, y + 2, "fff")
+	gui:rect(sx + at - 2, y, 5, 12, UI.drag == k and "fff" or "fd4")
+	gui:text(flr(V[k] * 100 + 0.5) .. "%", sx + sw + 6, y + 2, "fff")
 end
 
 function panel()
 	local x, y, w = 24, 24, 200
-	gui:rect(x - 6, y - 6, w + 12, 74, "012d")
-	slider(x, y, w)
+	gui:rect(x - 6, y - 6, w + 12, 116, "012d")
+	for _, k in ipairs({ "warp", "glow", "noise", "gain" }) do
+		slider(k, x, y, w)
+		y = y + 14
+	end
+	y = y - 14
 	local hit, nx = button(x, y + 17, "CRISP", V.crisp)
 	if hit then
 		flip("crisp")

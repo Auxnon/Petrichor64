@@ -12,14 +12,11 @@ Tweak monitor properties, lock mouse, disable console, etc. If there's a global 
 **Monitor**
 
 - resolution: number - CRT screen resolution works off a single value to auto determine aspect ratio based on window size. Can differ from render pipeline's resolution. With the CRT on it is about how many cells the tube is across: each is the nearest whole number of window pixels, before the tube bends them (320 in a 1244 pixel window: 311 cells, 4 pixels each). From an overlay it holds only while that overlay is awake: the app's own comes back when the overlay sleeps or closes, or when it sets `resolution=0`. The source editor uses this to render at the window's own width, so its letters stay sharp.
-- curvature: number
-- flatness: number
-- dark: number
-- bleed: number
-- glitch: number[] - 1-3 number array
-- high: number
-- low: number
-- modernize: boolean - swap out CRT for an LED monitor
+- warp: number - how far the CRT bends the picture, 0 (flat) to 1. The pointer (`mus()`, clicks) bends with it
+- noise: number - 0 to 1: static, red and blue drifting apart, and past about a half a band that rolls down tearing the lines. 0 is perfectly still
+- glow: number - 0 to 1: light spilling round bright things, and onto the frame round the tube in the colours of the picture beside it. 0 costs nothing
+- gain: number - brightness, 0 to 4; 1 is about as bright as the LCD
+- modernize: boolean - swap out CRT for an LED monitor. The default; `warp`, `noise`, `glow` and `gain` need `modernize=0` (or a `mon`)
 
 **Window**
 
@@ -28,7 +25,7 @@ Tweak monitor properties, lock mouse, disable console, etc. If there's a global 
 - mouse_grab: boolean - First person style mouse grab, ungrabs while console is open
 - size: integer[] - Integer array. Force the window to a certain size, this is logically based and not physically
 - gui_px: number - one gui pixel is this many logical pixels (CSS pixels on the web, dp on Android), so a bigger window gets a finer gui (`gui.w`, `gui.h` follow); never coarser than the default 320x240. 0, the default, keeps 320x240 at any window size
-- crisp: boolean - make every gui pixel the same size. The gui is normally stretched to fit the window, so where the two don't divide evenly some of its pixels come out a window pixel wider or taller than their neighbours. With `crisp` a gui pixel is the largest whole number of window pixels that still leaves at least the size it would have had, and what doesn't divide is cut off the last column and row. `gui.w` and `gui.h` grow a little to suit (a 1244x764 window: 415x255 rather than 390x240), so lay out from them. The app's to set; from an overlay it does nothing. With the CRT on a gui pixel is also a whole number of its cells, never less than one, so a coarse `resolution` can leave the gui smaller than its usual 320x240. Off by default, and back off when another app loads. For a sprite in the 3D scene see `crisp` in [entity](#entity)
+- crisp: boolean - make every gui pixel the same size. The gui is normally stretched to fit the window, so where the two don't divide evenly some of its pixels come out a window pixel wider or taller than their neighbours. With `crisp` a gui pixel is the largest whole number of window pixels that still leaves at least the size it would have had, and what doesn't divide is cut off the last column and row. `gui.w` and `gui.h` are a little bigger than 320x240 to suit (a 1244x764 window: 415x255 rather than 390x240), so lay out from them. The app's to set; from an overlay it does nothing. With the CRT on a gui pixel is also a whole number of its cells, never less than one, so a coarse `resolution` can leave the gui smaller than its usual 320x240, and a cell of two or more pixels can make it a good deal finer. On by default, and back on when another app loads: `crisp=false` stretches the gui instead, for one laid out for exactly 240 rows, say. For a sprite in the 3D scene see `crisp` in [entity](#entity)
 
 **Misc**
 
@@ -60,7 +57,7 @@ Called with no table, `attr()` returns what the engine knows about the screen:
 - `os`: string, `hz`: number
 - `scale`: number - physical pixels a logical one (a dp on Android): `w / scale`
   is the window's width in logical pixels, the measure of how big things look
-- `gui_scale`: number - window pixels a gui pixel, a whole number with `crisp`.
+- `gui_scale`: number - window pixels a gui pixel, a whole number unless `crisp=false`.
   The gui pixel under the pointer is `flr(mus().x * s.w / s.gui_scale)`; with
   `crisp`, `mus().x * gui.w` can be a pixel out near the right edge
 - `cell`: integer - window pixels a cell of the CRT, before it bends; 1 with the
@@ -98,6 +95,7 @@ local top = s.inset.top / s.h -- the fraction of the screen's height under the s
 ```lua
 attr({title="Your Game Or App Name Goes Here"})
 attr{modernize=0} -- try default crt monitor settings
+attr{modernize=0, warp=0.6, glow=0.8, noise=0.2} -- an old living room set
 attr{fullscreen=true}
 attr{fog=100.0}
 attr{lanes={4,3,5}} -- channel 0: 4-note poly, channel 1: 3, channel 2: 5

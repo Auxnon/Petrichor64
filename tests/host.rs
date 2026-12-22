@@ -1784,8 +1784,8 @@ end
 function draw(w, h)
     sky:fill("0f0")
 end
-function on()
-    attr { crisp = true }
+function set(on)
+    attr { crisp = on }
 end
 function at(x, y)
     local h = hit.pick(x, y)
@@ -1903,7 +1903,6 @@ fn crisp_pixels_are_all_one_size() {
         }
     };
     draw(&mut inst);
-    // the stretched gui: 3.19 pixels each, so threes and fours
     let widths = |row: &[[u8; 4]]| {
         let r = runs(row);
         let mut w: Vec<usize> = r[..r.len() - 1].iter().map(|r| r.1).collect();
@@ -1911,9 +1910,14 @@ fn crisp_pixels_are_all_one_size() {
         w.dedup();
         w
     };
+    assert_eq!(widths(&row_at(&gpu, &inst, 7)), [3], "crisp to begin with");
+
+    // the stretched gui: 3.19 pixels each, so threes and fours
+    assert!(inst.call("set", [Arg::Bool(false)]));
+    draw(&mut inst);
     assert_eq!(widths(&row_at(&gpu, &inst, 8)), [3, 4]);
 
-    assert!(inst.call("on", []));
+    assert!(inst.call("set", [Arg::Bool(true)]));
     draw(&mut inst);
     assert_eq!(widths(&row_at(&gpu, &inst, 7)), [3], "gui pixels");
 
@@ -1951,7 +1955,7 @@ const CRISP_CRT_CART: &str = r#"
 WARP = 0
 function look(warp)
     WARP = warp
-    attr { modernize = false, resolution = 320, crisp = true, curvature = warp, flatness = 4, glitch = { 0, 0, 0 } }
+    attr { modernize = false, resolution = 320, crisp = true, warp = warp, noise = 0, glow = 0 }
 end
 function main()
     local im = img(8, 8)
@@ -2027,7 +2031,8 @@ fn crisp_lines_up_with_the_crt() {
             std::thread::sleep(Duration::from_millis(4));
         }
     };
-    draw(&mut inst, 600);
+    // the picture opens over the first second
+    draw(&mut inst, 1600);
     // Where a channel is over half its row's brightest. Bright cells glow a
     // pixel into dark neighbours, the same all along the row.
     let lit = |row: &[[u8; 4]], c: usize| {
@@ -2070,7 +2075,7 @@ fn crisp_lines_up_with_the_crt() {
 
     // bent: a pointer on the drawn line is on gui column 20, near the corner
     // (where the line is far from where a flat screen has it) as in the middle
-    assert!(inst.call("look", [Arg::Num(1.2)]));
+    assert!(inst.call("look", [Arg::Num(0.8)]));
     draw(&mut inst, 2600);
     let mut seen = Vec::new();
     for y in [85, 381] {

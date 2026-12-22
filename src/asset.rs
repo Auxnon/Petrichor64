@@ -1505,17 +1505,14 @@ pub fn make_codex_file<'a>(
 ---@field size integer[] width, height of window
 ---@field title string
 ---@field gui_px number one gui pixel is this many logical (CSS, dp) pixels: a bigger window, a finer gui, never coarser than 320x240; 0 (default) keeps 320x240
----@field crisp boolean gui pixels cover a whole number of window pixels, all the same size; the last row and column may be cut short (the app's, an overlay can't set it)
+---@field crisp boolean on unless set false: gui pixels cover a whole number of window pixels, all the same size; the last row and column may be cut short (the app's, an overlay can't set it)
 ---@field gui_scale number read only: window pixels a gui pixel
 ---@field cell integer read only: window pixels a cell of the CRT, 1 with it off
 ---@field modernize boolean must be false or 0 for the remainder to work
----@field dark number
----@field glitch number[]
----@field curvature number
----@field flatness number
----@field high number
----@field low number
----@field bleed number
+---@field warp number 0 to 1: how far the CRT bends the picture
+---@field noise number 0 to 1: static, colour drift and a rolling band
+---@field glow number 0 to 1: light spilling round bright things and onto the CRT's frame
+---@field gain number the CRT's brightness, 1 is as it comes
 ---@field inset {top:number, right:number, bottom:number, left:number} read only: window pixels the system draws over at each edge (status and navigation bars); 0 on desktop
 ---@field scale number read only: physical pixels a logical one (dp)
 ---@field form string read only: the kind of screen, desk, phone or tablet

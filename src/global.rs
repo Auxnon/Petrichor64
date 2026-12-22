@@ -341,7 +341,7 @@ impl Global {
     /// This only cleared the console lock, which meant every *screen effect* survived
     /// an app load. The boot logo sets `attr{fog=200}` on its first line, so every app
     /// loaded after it inherited a fog deep enough to swallow the scene — in an app
-    /// that never mentions fog. Curvature, bleed, glitch and the rest leaked the same
+    /// that never mentions fog. The CRT's settings and the rest leaked the same
     /// way; fog was simply the one you could not miss.
     ///
     /// `ScreenBinds::new()` is the same default a cold boot starts from, so this is
@@ -414,7 +414,7 @@ pub struct GuiParams {
     /// 0 is off: the gui is `resolution` at any window size.
     pub px: f32,
     /// `attr{crisp=}`: a gui pixel is a whole number of window pixels
-    /// (`Gfx::crisp_gui_size`).
+    /// (`Gfx::crisp_gui_size`). On unless an app turns it off.
     pub crisp: bool,
 }
 impl GuiParams {
@@ -425,7 +425,7 @@ impl GuiParams {
             layout: (0, -1),
             scaling: false,
             px: 0.,
-            crisp: false,
+            crisp: true,
         }
     }
 }

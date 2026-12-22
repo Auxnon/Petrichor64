@@ -77,18 +77,12 @@ impl Grid {
 }
 
 /// Where in the picture the tube shows at a point of the window, both 0..1
-/// from the top left: `monitor` in shader.wgsl, which bends it twice. `harsh`
-/// and `ease` are `attr{curvature, flatness}`. Points off the glass come out
-/// on its edge.
-pub fn bend(p: Vec2, harsh: f32, ease: f32) -> Vec2 {
-    let mut uv = p;
-    let xx = (p.x - 0.5).abs() * harsh;
-    for _ in 0..2 {
-        let yy = (uv.y - 0.5).abs() * harsh;
-        let r = 1. + (xx * xx + yy * yy).powf(ease);
-        uv = ((uv - 0.5) * r + 0.5).clamp(Vec2::ZERO, Vec2::ONE);
-    }
-    uv
+/// from the top left: `bend` in crt.wgsl. `warp` is `attr{warp}`. Points off
+/// the glass come out on its edge.
+pub fn bend(p: Vec2, warp: f32) -> Vec2 {
+    let d = p - 0.5;
+    let r = d.length_squared() * 4.;
+    (d * (1. + warp * 0.09 * r * r) + 0.5).clamp(Vec2::ZERO, Vec2::ONE)
 }
 
 /// An entity's texels' size in window pixels, 0 if it isn't a crisp sprite.
@@ -231,10 +225,10 @@ mod tests {
     #[test]
     fn the_bend_leaves_the_middle_and_pulls_the_corners_out() {
         let mid = vec2(0.5, 0.5);
-        assert_eq!(bend(mid, 1.2, 4.), mid);
+        assert_eq!(bend(mid, 1.), mid);
         let p = vec2(0.1, 0.1);
-        assert!((bend(p, 0., 4.) - p).length() < 1e-6, "flat");
-        let b = bend(p, 1.2, 4.);
+        assert!((bend(p, 0.) - p).length() < 1e-6, "flat");
+        let b = bend(p, 1.);
         assert!(b.x < p.x && b.y < p.y, "{b}");
     }
 }

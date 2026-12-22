@@ -8,8 +8,8 @@ aliases, so a cart written for Codex 3 that uses them stops with an error like
 written for in the first lines of a script (`-- Codex 4.0.0 "Asparagus"`);
 update that line once the cart is migrated.
 
-This file covers what has changed so far: images, textures, models and
-tiles. Some sound and input names are still to be renamed under the same codex; this file will gain a
+This file covers what has changed so far: images, textures, models,
+tiles and the screen. Some sound and input names are still to be renamed under the same codex; this file will gain a
 section for each when they land.
 
 ## What changed
@@ -21,7 +21,6 @@ section for each when they land.
 | `gmod('search')` | `mod('search')` | Same list of matching model names. |
 | `image:img(other, x, y, scale)` | `image:blit(other, x, y, scale)` | The method that draws one image onto another. Applies to `gui` and `sky` too. |
 | `img(image, x, y, scale)` | `blit(image, x, y, scale)` | The global shorthand for `gui:blit`. |
-
 | `gtile(x, y, z)` | `tile(x, y, z)` | Returns `nil` for an empty cell, where `gtile` returned `""`. |
 | `istile(x, y, z)` | `tile(x, y, z)` | Truthy when there is a tile: the name, not `true`. |
 | `dtile()` | `tile()` | Removes every tile. (`dtile()` never did, despite its guide: it dropped the block at the origin.) |
@@ -32,6 +31,14 @@ section for each when they land.
 | `ent:dtile()` | `ent:tile()` | |
 | `ent:dtile(x, y, z)` | `ent:tile(nil, x, y, z, w, h, d)` | |
 | `ent:ftile(name, x, y, z, dx, dy, dz)` | `ent:ray(name, {x, y, z}, {dx, dy, dz}, true)` | The `true` keeps it in the grid's own cells, as `ftile` was. Without it the line is in world space. Always a true ray; returns a `vec3`, or `nil` on a miss. |
+| `attr{curvature=, flatness=}` | `attr{warp=}` | 0 to 1. The old defaults look like about 0.4. |
+| `attr{glitch={a, b, c}}` | `attr{noise=}` | One number, 0 to 1. |
+| `attr{bleed=}` | `attr{glow=}` | 0 to 1, and a real glow. |
+| `attr{dark=, low=, high=}` | `attr{gain=}` | Brightness, 1 as it comes. |
+| a gui stretched to fit the window | `attr{crisp=false}` | Gui pixels are now whole window pixels unless you say so: `gui.w` and `gui.h` are a little bigger, so lay out from them. |
+
+The old `attr` names print a line in the console naming the new one, and do
+nothing.
 
 `tex('name', image)`, `mod('name', data)` and `tile(what, x, y, z, rot)` are
 unchanged.

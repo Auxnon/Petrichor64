@@ -1,12 +1,9 @@
 math.randomseed(os.time())
 attr({
-    dark = 99.,
-    low = 0.1,
-    high = 0.9,
-    flatness = 4.,
-    curvature = 0.8,
+    gain = 1.2,
+    warp = 0.2,
+    noise = 0.5,
     resolution = 720,
-    glitch = 4.
 })
 
 octave1 = {
