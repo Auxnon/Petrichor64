@@ -6202,7 +6202,7 @@ pub(crate) fn key_match(key: String) -> usize {
         "snapshot" => 61,
         "insert" => 64,
         "home" => 65,
-        "del" => 66,
+        "del" | "delete" => 66,
         "end" => 67,
         "pagedown" => 68,
         "pageup" => 69,
@@ -6210,7 +6210,7 @@ pub(crate) fn key_match(key: String) -> usize {
         "up" => 71,
         "right" => 72,
         "down" => 73,
-        "back" => 74,
+        "back" | "backspace" => 74,
 
         "return" | "enter" => 75,
         // "space" => {
@@ -7997,6 +7997,14 @@ mod rename_tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn keys_answer_to_their_full_names() {
+        use super::key_match;
+        assert_eq!(key_match("Backspace".into()), key_match("back".into()));
+        assert_eq!(key_match("delete".into()), key_match("del".into()));
+        assert_eq!(key_match("no such key".into()), 255);
     }
 
     #[test]

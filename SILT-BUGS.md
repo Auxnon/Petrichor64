@@ -605,3 +605,14 @@ value expression. The table path now saves, clears and restores it the same way
 (`src/compiler.rs`, regression tests in `tests/ctor_assign.rs`). All 420 silt
 tests pass, with and without `vector`, and every probe above for #5 and #15
 now gives the right answer in the engine.
+
+### Open: assigning two table fields at once
+
+```lua
+local q = {}
+q.x, q.y = 1, 2   -- Cannot perform table operations on a non-table value (string)
+```
+
+Fails for a local or a global table, whatever is on the right. Two plain
+variables (`local a, b = t[1], t[2]`) are fine. Workaround: a statement each.
+Found by `debug/light`.

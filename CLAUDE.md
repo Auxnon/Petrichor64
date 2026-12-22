@@ -217,7 +217,10 @@ Rust, and `Instance::input` puts every pointer position through it
 `tests/host.rs` compares them).
 
 `debug/` holds apps for looking at the engine itself, run by path and never
-built in: `chor debug/monitor` has the warp, crisp and resolution on a panel.
+built in (`chor debug/monitor`): `monitor` (CRT warp, crisp, resolution),
+`light` (`lum`, `shdw`, `fog`, `gour`), `chip`, `sound` and `input`. All but
+`monitor` share `kit.lua` (buttons, sliders), a copy in each: change them
+together.
 
 ## Overlays hand over and borrow resolution (`app.tool`, `Core::overlay_res`)
 

@@ -486,38 +486,11 @@ impl<'lt> LuaCore {
                         {
                             // println!("{:?} New event from {}: {:?}", time, id, event);
                             match event {
-                                EventType::ButtonPressed(button, _) => {
-                                    match button {
-                                        Button::Start => pads.borrow_mut().start = 1.0,
-                                        Button::South => pads.borrow_mut().south = 1.0,
-                                        Button::East => pads.borrow_mut().east = 1.0,
-                                        Button::West => pads.borrow_mut().west = 1.0,
-                                        Button::North => pads.borrow_mut().north = 1.0,
-
-                                        // Button::Z => pads.borrow_mut().z = 1.0,
-                                        // Button::C => pads.borrow_mut().c = 1.0,
-                                        Button::DPadUp => pads.borrow_mut().dup = 1.0,
-                                        Button::DPadDown => pads.borrow_mut().ddown = 1.0,
-                                        Button::DPadLeft => pads.borrow_mut().dleft = 1.0,
-                                        Button::DPadRight => pads.borrow_mut().dright = 1.0,
-                                        _ => {}
-                                    }
+                                // Sent for every button, just before its press or
+                                // release, and all along a trigger's travel.
+                                EventType::ButtonChanged(button, value, _) => {
+                                    set_button(&mut pads.borrow_mut(), button, value)
                                 }
-                                EventType::ButtonReleased(button, _) => match button {
-                                    Button::Start => pads.borrow_mut().start = 0.,
-                                    Button::South => pads.borrow_mut().south = 0.,
-                                    Button::East => pads.borrow_mut().east = 0.,
-                                    Button::West => pads.borrow_mut().west = 0.,
-                                    Button::North => pads.borrow_mut().north = 0.,
-                                    // Button::Z => pads.borrow_mut().z = 0.,
-                                    // Button::C => pads.borrow_mut().c = 0.,
-                                    Button::DPadUp => pads.borrow_mut().dup = 0.,
-                                    Button::DPadDown => pads.borrow_mut().ddown = 0.,
-                                    Button::DPadLeft => pads.borrow_mut().dleft = 0.,
-                                    Button::DPadRight => pads.borrow_mut().dright = 0.,
-
-                                    _ => {}
-                                },
                                 EventType::AxisChanged(axis, value, _) => match axis {
                                     Axis::LeftStickX => pads.borrow_mut().laxisx = value,
                                     Axis::LeftStickY => pads.borrow_mut().laxisy = value,
@@ -530,7 +503,6 @@ impl<'lt> LuaCore {
                                     _ => {}
                                 },
                                 _ => {} //     EventType::ButtonRepeated(_, _) => todo!(),
-                                        //     EventType::ButtonChanged(_, _, _) => todo!(),
                                         //     EventType::Connected => todo!(),
                                         //     EventType::Disconnected => todo!(),
                                         //     EventType::Dropped => todo!(),
@@ -1444,4 +1416,66 @@ fn format_error_string(s: String) -> String {
     array.pop();
 
     format!("{} >{}", cause, array.join(" >"))
+}
+
+/// A gamepad button's new value, 0 to 1, in the slot `btn` and `abtn` read.
+/// gilrs calls the bumpers `LeftTrigger` and `RightTrigger`, and the triggers
+/// the same with a 2.
+#[cfg(all(feature = "headed", not(target_arch = "wasm32")))]
+fn set_button(pad: &mut Pad, button: Button, value: f32) {
+    // a trigger at rest can read a little over nothing
+    let v = if value < 0.05 { 0. } else { value };
+    match button {
+        Button::Start => pad.start = v,
+        Button::Select => pad.select = v,
+        Button::South => pad.south = v,
+        Button::East => pad.east = v,
+        Button::West => pad.west = v,
+        Button::North => pad.north = v,
+        Button::DPadUp => pad.dup = v,
+        Button::DPadDown => pad.ddown = v,
+        Button::DPadLeft => pad.dleft = v,
+        Button::DPadRight => pad.dright = v,
+        Button::LeftTrigger => pad.lbumper = v,
+        Button::RightTrigger => pad.rbumper = v,
+        Button::LeftTrigger2 => pad.ltrigger = v,
+        Button::RightTrigger2 => pad.rtrigger = v,
+        Button::LeftThumb => pad.lstick = v,
+        Button::RightThumb => pad.rstick = v,
+        _ => {}
+    }
+}
+
+#[cfg(all(test, feature = "headed", not(target_arch = "wasm32")))]
+mod pad_tests {
+    use super::*;
+
+    #[test]
+    fn every_documented_button_reaches_btn() {
+        let all = [
+            (Button::South, "south"),
+            (Button::North, "north"),
+            (Button::East, "east"),
+            (Button::West, "west"),
+            (Button::DPadLeft, "dleft"),
+            (Button::DPadRight, "dright"),
+            (Button::DPadUp, "dup"),
+            (Button::DPadDown, "ddown"),
+            (Button::LeftThumb, "lstick"),
+            (Button::RightThumb, "rstick"),
+            (Button::LeftTrigger, "lbumper"),
+            (Button::RightTrigger, "rbumper"),
+            (Button::LeftTrigger2, "ltrigger"),
+            (Button::RightTrigger2, "rtrigger"),
+            (Button::Start, "start"),
+            (Button::Select, "select"),
+        ];
+        for (button, name) in all {
+            let mut pad = Pad::new();
+            set_button(&mut pad, button, 0.75);
+            assert_eq!(pad.check(name.to_string()), 0.75, "{name}");
+            set_button(&mut pad, button, 0.);
+            assert_eq!(pad.check(name.to_string()), 0., "{name}");
+        }
+    }
 }

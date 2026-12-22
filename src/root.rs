@@ -174,7 +174,8 @@ pub fn apply_chip(global: &mut Global, #[cfg(feature = "headed")] gfx: &mut Gfx,
             // perspective-correct.
             global.screen_effects.crt_resolution = 480.;
             global.screen_effects.vertex_snap = 0.;
-            global.screen_effects.fog = 60.;
+            // 60 tiles, in the fog's own units, 16 a tile
+            global.screen_effects.fog = 960.;
             gfx.set_filter_mode(false, false);
         }
         2 => {

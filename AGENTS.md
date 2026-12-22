@@ -38,6 +38,8 @@ counts) still runs; new code doesn't need it. `SILT-BUGS.md` is the history.
 What still differs:
 
 - No `1e30` literals (scientific notation doesn't parse). vec3 fields are read-only.
+- Two table fields can't be assigned at once: write `q.x = 1` and `q.y = 2`, not
+  `q.x, q.y = 1, 2`.
 - Scripts load in sorted filename order. Keep top level to definitions and
   constants, and do all setup inside `main()`, so load order never matters.
 - Put shared state in a few global tables (`P`, `G`, `UI`, ...), not hundreds of
