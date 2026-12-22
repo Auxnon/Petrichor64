@@ -1,5 +1,11 @@
 ## UNRELEASED
 
+- **`hit.pick(x, y)`: any app ray-picks its own scene.** The entity or tile under the pointer (or a screen point), as the table `app.pick` gives an overlay. See `guide/pick.md`
+- **`cin(true)`: the text that was typed**, as the system made it (layout, shift, key repeat), for a text field. `cin()` is unchanged. A host's `Input::Text` now reaches the cart this way while the console is closed
+- `text` draws typographic punctuation as its keyboard spelling (dashes, curly quotes, `…` as `...`, bullets, arrows, odd spaces) instead of one wrong glyph for all of them
+- `mod`'s line form also takes each segment as its own pair, and a longer list as a run joined end to end: `l = { { a, b }, { c, d, e } }`
+- An app with no `assets/` folder loads (one that makes everything in Lua)
+- For hosts: `Instance::rebuild(&HostGpu)` moves a running instance onto a new device after the host lost its own, with the cart's VM, entities and tiles kept; `Instance::set_resolution` (the scene's columns without a Lua call); and a `testing` feature with `Instance::wait_ready` for tests that raced the cart's `main()`. The README says which features a host should build with
 - **The tools run on the web.** In the `wasm-ultra` build on a cross-origin isolated page the studio opens edit-chor, image-chor and the other tools over the cart (each in a worker of its own), with the cart's files held in memory: edit-chor reads and saves them, its save swaps the changed functions in, a reload runs what was saved, and every write is a `file` event on `<petrichor-64>` for the page to keep
 - `mod(name, data)` no longer hangs the web worker the first time a name is used
 - **On the web, natives that wait for the engine's answer get one** in the `wasm-ultra` build on a cross-origin isolated page (COOP/COEP, as `chor -w` serves): `attr()`, `chip()`, `mon()`, `hit.all/cell/grid`, `read`, `glb(path)` and the tools' `app.*` calls. They read nil there before. The worker waits on a SharedArrayBuffer the page answers in

@@ -566,7 +566,7 @@ impl TexManager {
     pub fn load_tex_from_data(
         &mut self,
         short_name: String,
-        path: String,
+        _path: String,
         images: &Vec<gltf::image::Data>,
         loggy: &mut Loggy,
     ) -> Vec<Vec4> {
@@ -957,6 +957,7 @@ impl TexManager {
     }
 }
 
+#[allow(dead_code)]
 pub fn save_audio_buffer(buffer: &Vec<u8>, loggy: &mut Loggy) {
     // println!("🟣buffer {} {}", buffer.len(), 512);
     let w = buffer.len() as u32;

@@ -85,7 +85,7 @@ impl Display for P64Error {
 }
 
 impl From<std::str::Utf8Error> for P64Error {
-    fn from(value: std::str::Utf8Error) -> Self {
+    fn from(_value: std::str::Utf8Error) -> Self {
         P64Error::IoUtf8Error
     }
 }

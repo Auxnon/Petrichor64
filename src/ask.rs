@@ -17,6 +17,8 @@
 //! nil, as before. Only the `wasm-ultra` build makes a buffer, and only on a
 //! cross-origin isolated page (COOP/COEP): the drop-in build has no `Pitcher`
 //! asker and every ask reads nil.
+// Only the web worker asks this way; natively it is here to be type-checked.
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 use std::sync::mpsc::{sync_channel, SyncSender, TryRecvError};
 
 use serde::{Deserialize, Serialize};

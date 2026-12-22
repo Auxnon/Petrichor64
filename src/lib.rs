@@ -20,7 +20,6 @@ use global::StateChange;
 use image::GenericImageView;
 use itertools::Itertools;
 use lua_define::{LuaResponse, MainPacket};
-use pollster::block_on;
 use root::Core;
 use types::GlobalMap;
 
@@ -141,7 +140,7 @@ use winit::{
     dpi::PhysicalPosition,
     event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    keyboard::{Key, KeyCode, NamedKey, PhysicalKey},
+    keyboard::{Key, NamedKey, PhysicalKey},
     window::{CursorGrabMode, Window, WindowAttributes, WindowId},
 };
 
@@ -1530,6 +1529,14 @@ impl ApplicationHandler for App {
                         {
                             w.post(&HostToVm::Call(k, v));
                         }
+                        for s in self
+                            .inst
+                            .as_mut()
+                            .map(|i| std::mem::take(&mut i.core.web_typed))
+                            .unwrap_or_default()
+                        {
+                            w.post(&HostToVm::Text(s));
+                        }
                         // With the console open, the app must not receive input —
                         // the keys go to the console. Send a neutral snapshot.
                         let console_open = self
@@ -2817,7 +2824,7 @@ impl Core {
                 self.log(LogType::Sys, &format!("load {}", to_load));
                 crate::command::hard_reset(self);
                 drain_stray_messages(catcher);
-                crate::command::load_app(self, Some(&to_load), None, None, None);
+                let _ = crate::command::load_app(self, Some(&to_load), None, None, None);
             }
             _ => {
                 crate::command::hard_reset(self);
@@ -2935,7 +2942,9 @@ impl Core {
             Some((x, y)) => crate::pick::screen_ray(self, x, y),
             None => crate::pick::cursor_ray(self),
         }?;
-        let hit = crate::pick::pick(self, target, !own, ray)?;
+        // an app picking its own scene (`hit.pick`) has its tiles in it too
+        let tiles = !own || !self.bundle_manager.is_overlay(id);
+        let hit = crate::pick::pick(self, target, tiles, ray)?;
         let (kind, ent_id, asset, cell) = match hit.kind {
             PickKind::Ent { id, asset } => ("ent", id, asset, [0, 0, 0]),
             PickKind::Tile { x, y, z } => ("tile", 0, String::new(), [x, y, z]),
@@ -4167,7 +4176,7 @@ impl Core {
         }
 
         let mut loop_complete = false;
-        let mut only_one_gui_sync = true;
+        let _only_one_gui_sync = true;
         catcher.try_iter().for_each(|(id, p)| {
             // println!("{} {}", "[ 2 ]".on_bright_purple(), "core update loop");
             // The second lock behind `init_lua_sys` not registering these.
@@ -4819,10 +4828,9 @@ impl Core {
                     self.log_check(tx.send(out));
                 }
                 MainCommmand::AppPick(own, at, tx) => {
-                    let out = match self.bundle_manager.is_overlay(id) {
-                        true => self.app_pick(id, own, at),
-                        false => None,
-                    };
+                    // an app only ever picks its own scene (`hit.pick`)
+                    let own = own || !self.bundle_manager.is_overlay(id);
+                    let out = self.app_pick(id, own, at);
                     self.log_check(tx.send(out));
                 }
                 MainCommmand::AppPause(on) => {
@@ -4888,6 +4896,12 @@ impl Core {
                     self.log_check(tx.send(out));
                 }
                 MainCommmand::DozeAnswer(ok) => self.doze_answer(id, ok),
+                #[cfg(feature = "testing")]
+                MainCommmand::Mained => {
+                    if let Some(b) = self.bundle_manager.bundles.get_mut(&id) {
+                        b.mained = true;
+                    }
+                }
                 MainCommmand::CloseAnswer(ok) => {
                     self.leave_answer(id, ok);
                     self.leave_step(catcher);

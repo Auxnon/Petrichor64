@@ -305,7 +305,7 @@ impl UserData for LuaImg {
     }
     fn add_methods<'lua, M: UserDataMethods<'lua, Self>>(methods: &mut M) {
         // methods.add_method_mut(name, method)
-        methods.add_method("raw", |vm, mc, this, _: ()| {
+        methods.add_method("raw", |_vm, _mc, this, _: ()| {
             let im = safe_unwrap!(this);
             Ok(im.image.to_vec())
             // let res = <Vec<u8> as ToLua>::to_lua(v, vm, mc);
@@ -423,7 +423,8 @@ impl UserData for LuaImg {
                     Some(Value::Number(f)) if f >= 2. => f as u32,
                     _ => 1,
                 };
-                img.apply_userdata(|limg: &LuaImg| {
+                // not an image: nothing is drawn
+                let _ = img.apply_userdata(|limg: &LuaImg| {
                     let (sw, sh) = (limg.image.width() * scale, limg.image.height() * scale);
                     this.touch(x, y, x + sw as i64, y + sh as i64);
                     if scale > 1 {

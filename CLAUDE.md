@@ -77,8 +77,9 @@ a cube, textured with the engine's fallback checker.
 
 Audio is a **native-only, non-default feature** (`--features audio`, pulls
 `cpal`). All sound code and the sound `lua!` natives are `#[cfg(feature =
-"audio")]`; the natives compile as no-op stubs otherwise (hence the many
-"unused variable" warnings in the no-audio build — expected, not a regression).
+"audio")]`; the natives compile as no-op stubs otherwise (`init_lua_sys`
+allows unused variables in a no-audio build for that reason; the default and
+host builds compile with no warnings, so a new one is yours).
 
 Architecture: a single cpal output stream owns all synth state on the audio
 thread; the engine talks to it one-way over an `mpsc` `Sender<SoundCommand>`
@@ -447,6 +448,18 @@ windowless device.
   (`LuaTalk::Call`), queued ahead of the next loop, so don't add a per-event
   native or dispatcher for host events: define a global. Arguments are
   `host::Arg` (nil, bool, number, string).
+- **`host::Options` gets no new fields**: hosts write it out in full, so a
+  field breaks every one of them. A new setting is a method on `Instance`
+  (`set_resolution`, kept in `Global::host_resolution` through loads).
+- `Instance::rebuild` is `Core::restore_gpu` on a `host_link`; `wait_ready`
+  and the `MainCommmand::Mained` behind it exist only with the `testing`
+  feature, which a host lists under dev-dependencies.
+- Typed text (`Input::Text`) goes to the console while it's open, else to the
+  cart with the keys as `LuaTalk::Text`, read by `cin(true)` from the Lua
+  thread's `TYPED` and emptied after each loop. On the web the cart's has no
+  Lua line on main, so it waits in `Core::web_typed` for `App` to post.
+- `hit.pick` is `MainCommmand::AppPick` from a bundle that isn't an overlay:
+  main then picks that bundle's own entities and tiles.
 - A hosted instance's texture is remade at once on `resize` (the host
   re-binds it); a window's resize stays debounced.
 - `Instance::new` is native-only: on the web the VM runs in a worker that `App`

@@ -1,7 +1,6 @@
 #[cfg(feature = "silt")]
 #[allow(unused_imports)]
 use crate::silt_str::{lstr, TableStr};
-use std::borrow::Borrow;
 
 use glam::{vec3, Vec3};
 
@@ -379,7 +378,7 @@ impl UserData for LuaEnt {
             let wrapped = lua.create_userdata(mc, ent);
             let arr = vec![wrapped.clone()];
             if let Some(Value::NativeFunction(v)) = lua.globals.borrow().get_str("_make") {
-                v.f.call(lua, mc, &arr);
+                let _ = v.f.call(lua, mc, &arr);
             }
 
             // if let Ok(fun) = lua.globals).get::<&str, Function>("_make") {
@@ -495,7 +494,7 @@ impl UserData for LuaEnt {
         // grid space already.
         methods.add_method_mut(
             "ray",
-            |lua, mc, this_res, (name, a, b, c, d, e, f): (Value, Value, Value, Value, Value, Value, Value)| {
+            |_lua, _mc, this_res, (name, a, b, c, d, e, f): (Value, Value, Value, Value, Value, Value, Value)| {
                 let this = safe_unwrap!(this_res);
                 let bad = |m: &str| LuaError::Custom(m.to_string());
                 let name = match name {

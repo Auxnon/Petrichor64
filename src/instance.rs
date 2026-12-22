@@ -50,10 +50,14 @@ impl Instance {
     /// An instance on the host's device, running `opts.cart`. It draws into a
     /// texture of its own ([`Instance::texture`]) in the host's format.
     ///
-    /// The device is the host's to watch. If it's lost, make new instances on
-    /// the new one (the carts restart).
-    // TODO: an `Instance::rebuild(&HostGpu)` that keeps the VM, as
-    // `Core::restore_gpu` does for `chor`.
+    /// The cart's scripts load and `main()` runs on its own thread, so the
+    /// first ticks may come before `main()` has: a test that ticks in a tight
+    /// loop should sleep between ticks, or have `main()` say it's done with
+    /// `host.send` and wait for it in [`Instance::messages`]. With the
+    /// `testing` feature there is `Instance::wait_ready`.
+    ///
+    /// The device is the host's to watch. If it's lost, hand each instance
+    /// the new one with [`Instance::rebuild`].
     //
     // Not on the web yet: there the VM runs in a worker that `App` drives, and
     // a page gets several engines by starting several (see the web element).
@@ -117,6 +121,30 @@ impl Instance {
             }
         };
         res.map_err(|e| e.to_string())
+    }
+
+    /// Move onto another device, after the host lost the one this instance
+    /// was made on. Everything on the GPU is made again from what the engine
+    /// keeps on the CPU; the cart's VM, entities and tiles carry on as they
+    /// were. Take [`Instance::texture`] again after this, and don't render
+    /// between the loss and the rebuild.
+    #[cfg(all(feature = "headed", not(target_arch = "wasm32")))]
+    pub fn rebuild(&mut self, gpu: &HostGpu) {
+        let link = Gfx::host_link(gpu, self.size, self.core.gfx.scale);
+        self.core.restore_gpu(link);
+    }
+
+    /// How many columns the scene renders at, for this cart and any loaded
+    /// after it, in place of the 720 a cart starts with (a method and not a
+    /// field of `Options`, which hosts write out in full): `Some(0)` is the instance's full width, `None` the engine's
+    /// own 720. A cart's `attr{resolution}` still wins until its next load.
+    pub fn set_resolution(&mut self, columns: Option<u32>) {
+        let res = columns.map(|c| c as f32);
+        self.core.global.host_resolution = res;
+        #[cfg(feature = "headed")]
+        {
+            self.core.global.screen_effects.crt_resolution = res.unwrap_or(720.);
+        }
     }
 
     /// The rect the instance is shown in changed: `size` in physical pixels,
@@ -188,8 +216,13 @@ impl Instance {
             }
             Input::Text(text) => {
                 // The backtick opens and closes the console.
-                if core.global.console && text != "`" {
-                    core.loggy.add(&text);
+                if core.global.console {
+                    if text != "`" {
+                        core.loggy.add(&text);
+                    }
+                } else if !(self.bits.0[247] || self.bits.0[248] || self.bits.0[250]) {
+                    // To whichever cart has the keys, unless it's a chord.
+                    core.typed(&text);
                 }
             }
             // Only the four collapsed modifier slots, which `bit_check` also
@@ -360,6 +393,28 @@ impl Instance {
     /// When `frame` will next run a tick, on the clock it was last given.
     pub fn next_frame(&self) -> Option<Duration> {
         self.next_tick
+    }
+
+    /// Tick until the cart's `main()` has run, or `timeout` passes: true when
+    /// it has. For tests, which otherwise race the cart's thread; only with
+    /// the `testing` feature. Loading another cart starts the wait over.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub fn wait_ready(&mut self, timeout: Duration) -> bool {
+        let until = std::time::Instant::now() + timeout;
+        loop {
+            self.tick();
+            let cart = self.core.bundle_manager.edit_target();
+            let ready = cart
+                .and_then(|id| self.core.bundle_manager.bundles.get(&id))
+                .is_some_and(|b| b.mained);
+            if ready {
+                return true;
+            }
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// One engine tick, due or not: what the VM sent since the last one, the

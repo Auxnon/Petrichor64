@@ -80,6 +80,11 @@ function echo(v)
 end
 function loop()
     S.loops = S.loops + 1
+    local typed = cin(true)
+    if typed ~= "" and host then
+        local m = "typed " .. typed
+        host.send(m)
+    end
     if S.fresh then
         S.fresh = false
         if host then
@@ -637,6 +642,8 @@ fn calls_both_ways() {
     };
     let call_dir = cart_dir_with("calls", CALL_CART);
     let plain_dir = cart_dir("callless");
+    // A cart with no assets folder at all still boots.
+    std::fs::remove_dir(plain_dir.join("assets")).unwrap();
     let start = Instant::now();
 
     let mut inst = Instance::new(
@@ -663,6 +670,29 @@ fn calls_both_ways() {
         Some("ready"),
         "{heard:?}"
     );
+
+    // Typed text reaches the cart's next loop as the host made it, once,
+    // and a chord's letter doesn't.
+    inst.input(Input::Text("H\u{e9}".into()));
+    inst.input(Input::Text("!".into()));
+    inst.input(Input::Modifiers {
+        alt: false,
+        ctrl: true,
+        shift: false,
+        logo: false,
+    });
+    inst.input(Input::Text("e".into()));
+    inst.input(Input::Modifiers {
+        alt: false,
+        ctrl: false,
+        shift: false,
+        logo: false,
+    });
+    run_calls(&mut inst, &mut heard, &mut called, start, "typed text", |h, _| {
+        h.iter().any(|m| m.starts_with("typed "))
+    });
+    let typed: Vec<&String> = heard.iter().filter(|m| m.starts_with("typed ")).collect();
+    assert_eq!(typed, ["typed H\u{e9}!"], "{heard:?}");
 
     // One event: the loop right after it sees it.
     assert!(inst.call("mark", ["search".into(), "oak plank".into()]));
@@ -1497,6 +1527,142 @@ fn folded_names() {
         "kept=ff0000ff",
         "neighbour=16x16 ff0000ff",
     ] {
+        assert!(has(&heard, want), "missing {want}: {heard:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const PICK_CART: &str = r#"
+function main()
+    local im = img(8, 8)
+    im:fill("f00")
+    tex("red", im)
+    cam { pos = { 0, -6, 0.5 }, rot = { pi / 2, 0 } }
+    E = make("red", 0, 0, 0.5)
+    host.send("ready")
+end
+function go()
+    local h = hit.pick(0.5, 0.5)
+    local m = "mid=nil"
+    if h ~= nil then
+        local same = tostring(h.id == E.id)
+        m = "mid=" .. h.kind .. " " .. same
+    end
+    host.send(m)
+    local c = hit.pick(0.02, 0.02)
+    local n = tostring(c == nil)
+    host.send("corner=" .. n)
+    -- the line form, a segment as its own pair and a run of three points
+    local runs = { { { 0, 0, 0 }, { 1, 0, 0 } }, { { 0, 0, 1 }, { 1, 0, 1 }, { 1, 1, 1 } } }
+    local ok = pcall(mod, "pairs", { l = runs, lw = 0.05 })
+    local oks = tostring(ok)
+    local empty = pcall(mod, "nolines", { l = {} })
+    local es = tostring(empty)
+    host.send("lines=" .. oks .. " " .. es)
+    host.send("checked")
+end
+function loop() end
+"#;
+
+/// A host that lost its device hands the instance a new one: the picture
+/// comes back and the cart never restarted.
+#[test]
+fn rebuild_keeps_the_cart() {
+    let (Some(gpu), Some(gpu2)) = (gpu(), gpu()) else {
+        eprintln!("no GPU adapter: skipping the rebuild test");
+        return;
+    };
+    let dir = cart_dir_with("rebuild", CALL_CART);
+    let start = Instant::now();
+    let size = (64, 48);
+    let mut inst = Instance::new(
+        &gpu,
+        Options {
+            saves: vec![],
+            cart: Cart::Path(dir.clone()),
+            size,
+            scale: 1.0,
+            policy: Policy {
+                audio: false,
+                ..Policy::open()
+            },
+        },
+    )
+    .unwrap();
+    let mut heard = Vec::new();
+    let mut called = Vec::new();
+    run_calls(&mut inst, &mut heard, &mut called, start, "ready", |h, _| {
+        has(h, "ready")
+    });
+    assert!(inst.call("mark", ["a".into(), "1".into()]));
+    run_calls(&mut inst, &mut heard, &mut called, start, "a call", |h, _| {
+        call_at(h, "a=1").is_some()
+    });
+    let px = middle_pixel(&gpu, &inst, size);
+    assert!(px[0] > 200 && px[1] < 60, "the red sky, got {px:?}");
+
+    inst.rebuild(&gpu2);
+    drop(gpu);
+    assert!(inst.call("mark", ["b".into(), "2".into()]));
+    run_calls(&mut inst, &mut heard, &mut called, start, "b call", |h, _| {
+        call_at(h, "b=2").is_some()
+    });
+    let px = middle_pixel(&gpu2, &inst, size);
+    assert!(px[0] > 200 && px[1] < 60, "the red sky again, got {px:?}");
+    // one main(), and the loop count went on from where it was
+    assert_eq!(heard.iter().filter(|m| *m == "ready").count(), 1, "{heard:?}");
+    assert!(call_at(&heard, "b=2") > call_at(&heard, "a=1"), "{heard:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A plain cart ray-picks its own entities (`hit.pick`), and `mod`'s line
+/// form takes nested pairs.
+#[test]
+fn a_cart_picks_its_own_scene() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter: skipping the pick test");
+        return;
+    };
+    let dir = cart_dir_with("pick", PICK_CART);
+    let start = Instant::now();
+    let mut inst = Instance::new(
+        &gpu,
+        Options {
+            saves: vec![],
+            cart: Cart::Path(dir.clone()),
+            size: (64, 48),
+            scale: 1.0,
+            policy: Policy {
+                audio: false,
+                ..Policy::open()
+            },
+        },
+    )
+    .unwrap();
+    let mut heard = Vec::new();
+    let mut called = Vec::new();
+    #[cfg(feature = "testing")]
+    {
+        assert!(inst.wait_ready(Duration::from_secs(20)));
+        heard.extend(inst.messages());
+        assert!(has(&heard, "ready"), "main() had run: {heard:?}");
+    }
+    run_calls(&mut inst, &mut heard, &mut called, start, "ready", |h, _| {
+        has(h, "ready")
+    });
+    // a few frames, so the scene has been drawn through the cart's camera
+    let until = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < until {
+        if inst.frame(start.elapsed()) {
+            inst.render();
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert!(inst.call("go", []));
+    run_calls(&mut inst, &mut heard, &mut called, start, "checked", |h, _| {
+        has(h, "checked")
+    });
+    for want in ["mid=ent true", "corner=true", "lines=true false"] {
         assert!(has(&heard, want), "missing {want}: {heard:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);

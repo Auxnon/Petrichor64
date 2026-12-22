@@ -17,6 +17,7 @@ pub fn test(s: &String) {
 #[derive(PartialEq, Eq)]
 enum Oper {
     Plus,
+    #[allow(dead_code)]
     Minus,
     Func,
     Func2,
@@ -42,7 +43,7 @@ fn parser(s: &String) {
                     Oper::Plus => {
                         changed = true;
                         out.pop();
-                        write!(&mut out, "={}+", cur_key);
+                        let _ = write!(&mut out, "={}+", cur_key);
                     }
                     Oper::Arrow => {
                         op = Oper::Nil;
@@ -56,7 +57,7 @@ fn parser(s: &String) {
                     let h = cur_key.len() - 1;
                     let olen = out.len();
                     out.drain((olen - h)..olen);
-                    write!(&mut out, "function ({}) ", cur_key);
+                    let _ = write!(&mut out, "function ({}) ", cur_key);
                 }
             }
             ' ' => {
@@ -65,7 +66,7 @@ fn parser(s: &String) {
                     op = Oper::Nil;
                     out.pop();
                     out.pop();
-                    write!(&mut out, "function",);
+                    let _ = write!(&mut out, "function",);
                 }
             }
             '\n' => {
@@ -74,7 +75,7 @@ fn parser(s: &String) {
                     op = Oper::Nil;
                     out.pop();
                     out.pop();
-                    write!(&mut out, "function",);
+                    let _ = write!(&mut out, "function",);
                 }
             }
             'f' => op = Oper::Func,

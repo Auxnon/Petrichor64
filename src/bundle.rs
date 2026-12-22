@@ -78,6 +78,9 @@ pub struct Bundle {
     pub asleep: bool,
     /// Asked to sleep (its `doze` hook) and still up, putting itself away.
     pub dozing: bool,
+    /// Its `main()` has returned (`Instance::wait_ready`).
+    #[cfg(feature = "testing")]
+    pub mained: bool,
     /// This overlay asked for the app to be paused (`app.pause`). The app is
     /// frozen while an awake overlay holds this.
     pub holds_pause: bool,
@@ -108,6 +111,8 @@ impl Bundle {
             front: false,
             asleep: false,
             dozing: false,
+            #[cfg(feature = "testing")]
+            mained: false,
             holds_pause: false,
             drove: false,
         }
@@ -507,7 +512,7 @@ impl BundleManager {
         seed.sort_unstable();
         self.call_order = seed;
 
-        for (bi, (k, b)) in self.bundles.iter().enumerate() {
+        for (_bi, (k, b)) in self.bundles.iter().enumerate() {
             if !b.children.is_empty() {
                 let mut i = self.call_order.iter().position(|x| *x == *k).unwrap();
                 b.children
@@ -636,7 +641,7 @@ impl BundleManager {
         println!("call soft reset");
         match self.bundles.get_mut(&id) {
             Some(bundle) => {
-                bundle.shutdown();
+                let _ = bundle.shutdown();
                 (true, bundle.children.clone())
             }
             None => (false, vec![]),

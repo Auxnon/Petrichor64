@@ -308,6 +308,7 @@ impl Layer {
     }
 
     /** Set multiple tiles from a large array */
+    #[allow(dead_code)]
     pub fn set_tile_from_buffer(&mut self, instance: &WorldInstance, buffer: &Vec<(String, Vec4)>) {
         for (s, t) in buffer {
             self.set_tile(instance, s, t.x as u8, t.y as i32, t.z as i32, t.w as i32);
@@ -520,12 +521,13 @@ impl Layer {
         self.chunks.get(&key)
     }
 
-    pub fn get_all_chunks(&self) -> std::collections::hash_map::Values<String, Chunk> {
+    #[allow(dead_code)]
+    pub fn get_all_chunks(&self) -> std::collections::hash_map::Values<'_, String, Chunk> {
         self.chunks.values()
     }
 
     /** get all chunks, big! Used by renderer, ideally it will only show visible chunks */
-    pub fn get_all_chunks_mut(&mut self) -> std::collections::hash_map::ValuesMut<String, Chunk> {
+    pub fn get_all_chunks_mut(&mut self) -> std::collections::hash_map::ValuesMut<'_, String, Chunk> {
         self.chunks.values_mut()
     }
 
@@ -748,6 +750,7 @@ impl LayerModel {
         // world.get_chunk_mut(100, 100, 100).cook(device);
     }
 
+    #[allow(dead_code)]
     pub fn destroy_it_all(&mut self) {
         self.chunks.clear();
     }

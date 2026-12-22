@@ -43,6 +43,7 @@ use std::{
 #[cfg(feature = "audio")]
 pub type SoundSender = Sender<SoundCommand>;
 #[cfg(not(feature = "audio"))]
+#[allow(dead_code)]
 pub type SoundSender = ();
 
 pub type MainPacket = (u8, MainCommmand);
@@ -74,8 +75,10 @@ thread_local! {
 // }
 pub type LuaResponse = ExVal;
 
+#[allow(dead_code)]
 pub trait ReadSend: Read + Send {}
 pub enum LuaTalk {
+    #[allow(dead_code)]
     AsyncFunc(String),
     Func(String, SyncSender<LuaResponse>),
     Main,
@@ -85,6 +88,8 @@ pub enum LuaTalk {
     // AsyncLoad(&'lt mut (dyn Read + Send)),
     AsyncLoad(Box<Script>),
     Resize(u32, u32),
+    /// Text typed since the last loop, for `cin(true)`.
+    Text(String),
     Die(SyncSender<()>),
     Drop(String),
     /// `app.swap`: chunk name, the source the VM is running, the new source.
@@ -136,6 +141,9 @@ thread_local! {
     /// Every file dropped on the window that reached a bundle on this thread
     /// (`drop(path)`), and so may be read by `dimg`: a script can open what the
     /// user handed it, never any other path.
+    /// What was typed for this thread's VM since its last loop (`cin(true)`):
+    /// filled by `LuaTalk::Text`, emptied once the loop has run.
+    pub(crate) static TYPED: RefCell<String> = RefCell::new(String::new());
     pub(crate) static DROPPED: RefCell<std::collections::HashSet<String>> =
         RefCell::new(std::collections::HashSet::new());
 }
@@ -330,7 +338,7 @@ impl<'lt> LuaCore {
                 lua_instance.enter::<_, Result<(), P64Error>>(move |vm, mc| {
                     let mut local_pool = LocalPool::new();
 
-                    let mut compiler = Compiler::new();
+                    let compiler = Compiler::new();
 
                     // Declared inside enter so they're closure-locals (movable
                     // into ctx below), not captures of this FnMut closure.
@@ -670,6 +678,15 @@ impl<'lt> LuaCore {
             })
     }
 
+    /// Hand the VM what was typed, for its next loop. False when it has no
+    /// Lua line here (the web's cart, whose worker the host posts to).
+    pub fn text(&self, s: &str) -> bool {
+        match &self.to_lua_tx {
+            Some(ltx) => ltx.send(LuaTalk::Text(s.to_string())).is_ok(),
+            None => false,
+        }
+    }
+
     /** Call resize function with resolution within lua app */
     pub fn resize(&self, w: u32, h: u32) {
         if let Some(ltx) = &self.to_lua_tx {
@@ -984,6 +1001,9 @@ pub(crate) fn handle_lua_talk<'gc, 'a>(
                     ctx.loggy.send((LogType::LuaError, s))?;
                 }
             }
+            #[cfg(feature = "testing")]
+            ctx.async_sender
+                .send((ctx.bundle_id, MainCommmand::Mained))?;
         }
         LuaTalk::Die(sync) => {
             println!(
@@ -1041,6 +1061,7 @@ pub(crate) fn handle_lua_talk<'gc, 'a>(
                 let s = error_string(e.into(), &ctx.scripts);
                 ctx.loggy.send((LogType::LuaError, s))?;
             }
+            TYPED.with(|t| t.borrow_mut().clear());
 
             local_pool.check_lock(shared);
 
@@ -1082,6 +1103,15 @@ pub(crate) fn handle_lua_talk<'gc, 'a>(
                 let s = error_string(e.into(), &ctx.scripts);
                 ctx.loggy.send((LogType::LuaError, s))?;
             }
+        }
+        LuaTalk::Text(s) => {
+            // capped, for a cart that never loops
+            TYPED.with(|t| {
+                let mut t = t.borrow_mut();
+                if t.len() < 4096 {
+                    t.push_str(&s);
+                }
+            });
         }
         LuaTalk::Drop(s) => {
             DROPPED.with(|d| d.borrow_mut().insert(s.clone()));
@@ -1170,13 +1200,14 @@ fn run_in_context<'gc>(
         .map_err(|e| e.into())
 }
 
+#[allow(dead_code)]
 fn run_initial_code<R>(lua: &mut Lua, compiler: &mut Compiler, mut code: R) -> Result<(), ErrorEnum>
 where
     R: ReadSend,
 {
     // TODO optimize this
     let mut s = String::new();
-    code.read_to_string(&mut s);
+    let _ = code.read_to_string(&mut s);
     lua.run(Some("initial"), &s, compiler)?;
     // if let Err(e) = lua.run(&s, compiler)? ;
     //     return Err(e);
@@ -1351,6 +1382,7 @@ where
 #[cfg(feature = "puc_lua")]
 type ErrorEnum = mlua::Error;
 #[cfg(feature = "silt")]
+#[allow(dead_code)]
 type ErrorEnum = ErrorOut;
 
 #[cfg(feature = "picc")]
@@ -1359,13 +1391,16 @@ type ErrorEnum<'a> = LuaError<'a>;
 // fn unwrap_err<T>(re: Result<T, ErrorEnum>) -> Result<T, P64Error> {
 //     re.map_err(|e| P64Error::LuaRunError(e))
 // }
+#[allow(dead_code)]
 fn unwrap<T>(re: Result<T, ErrorEnum>) -> Result<T, P64Error> {
     re.map_err(|e| P64Error::from(e))
 }
+#[allow(dead_code)]
 fn format_error(e: ErrorEnum) -> String {
     format_error_string(e.to_string())
 }
 
+#[allow(dead_code)]
 fn format_error_string(s: String) -> String {
     // return s;
     let mut cause = "";

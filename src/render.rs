@@ -27,7 +27,7 @@ pub fn generate_matrix(
     let az = azimuth.cos() * 100.;
     let c = vec3(r.cos() * az, r.sin() * az, azimuth.sin() * 100.);
 
-    let model_mat = Mat4::look_at_rh(
+    let _model_mat = Mat4::look_at_rh(
         //vec3(r.cos() * 128., r.sin() * 128., camera_pos.y),
         vec3(0., 0., 0.),
         camera_pos,
@@ -142,7 +142,7 @@ fn shadow_normal_offset(global: &crate::global::Global, map_size: u32) -> f32 {
     }
 }
 
-pub fn render_loop(core: &mut Core, iteration: u64) -> DrawState {
+pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
     // the scene renders at crt_resolution (see Gfx::render_size), which attr
     // and chip() can change at any time, or at an awake overlay's own
     // (Core::render_resolution)

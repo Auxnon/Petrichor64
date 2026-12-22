@@ -177,7 +177,7 @@ pub fn controls_evaluate(
                 #[cfg(desktop)]
                 if let Ok(mut ctx) = ClipboardContext::new() {
                     if let Ok(s) = ctx.get_contents() {
-                        core.bundle_manager.get_main_bundle().lua.call_drop(s);
+                        let _ = core.bundle_manager.get_main_bundle().lua.call_drop(s);
                     }
                 }
             } else if key_pressed(KeyCode::KeyW) {
@@ -343,6 +343,7 @@ pub fn bit_check(state: &ElementState, keycode: KeyCode, bits: &mut ControlState
     }
 }
 
+#[allow(dead_code)]
 fn bundle_missing(bm: &BundleManager) -> String {
     format!("please switch to target {} instead", bm.list_bundles())
 }

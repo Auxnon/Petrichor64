@@ -402,7 +402,7 @@ fn split_eighths(tri: [[i16; 3]; 3]) -> Vec<[[i16; 3]; 3]> {
 fn clip(poly: &[[i16; 3]], axis: usize, low: bool) -> Vec<[i16; 3]> {
     let inside = |p: &[i16; 3]| if low { p[axis] <= H } else { p[axis] >= H };
     let mut out: Vec<[i16; 3]> = vec![];
-    let mut push = |p: [i16; 3], out: &mut Vec<[i16; 3]>| {
+    let push = |p: [i16; 3], out: &mut Vec<[i16; 3]>| {
         if out.last() != Some(&p) && !(out.len() > 0 && out[0] == p) {
             out.push(p);
         }

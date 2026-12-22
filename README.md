@@ -85,6 +85,37 @@ Build Standalone:
 Build with cart bundled
 `cargo appimage --features=include_auto`
 
+## As a library in your own program
+
+The engine is also a crate: `petrichor64::Instance` is one cart with no window
+of its own, drawn into a texture on your wgpu device (see `src/host.rs`,
+`examples/two_carts.rs` and `HANDOFF-host-library.md`). Leave the defaults
+off, since they bring in the `chor` executable, sound, and the built-in
+editors, whose build step fetches their repos with git:
+
+```toml
+[dependencies]
+petrichor64 = { package = "Petrichor64", path = "../petrichor64", default-features = false, features = ["silt", "headed"] }
+
+[dev-dependencies]
+# adds Instance::wait_ready for tests; not compiled into your program
+petrichor64 = { package = "Petrichor64", path = "../petrichor64", default-features = false, features = ["silt", "headed", "testing"] }
+```
+
+Add `audio` for sound. A cart starts at a 720-column scene whatever the size
+of your instance: `Instance::set_resolution(Some(0))` renders it at full
+width. This repo patches `winit` to a vendored copy that passes Android's
+stylus tool type through, and cargo only reads `[patch]` from the workspace
+being built, so a host that wants pen data on Android repeats it in its own
+`Cargo.toml`:
+
+```toml
+[patch.crates-io]
+winit = { path = "../petrichor64/vendor/winit" }
+```
+
+Without it the stock `winit` works and a pen reads as a finger.
+
 ## Links
 
 [Itch.io](https://makeavoy.itch.io/petrichor64)

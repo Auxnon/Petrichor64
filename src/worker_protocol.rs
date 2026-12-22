@@ -49,6 +49,8 @@ pub enum HostToVm {
         old: String,
         new: String,
     },
+    /// Text typed since the last loop, for `cin(true)` (`LuaTalk::Text`).
+    Text(String),
     /// A host → cart message for the cart's `host.recv()` (`Core::host_post`).
     Host(String),
     /// A host → cart call of one of the cart's globals by name

@@ -38,6 +38,10 @@ panic ="abort"
 inherits = "release"
 
 [features]
+# For a host's own tests (list it under [dev-dependencies] only): adds
+# `Instance::wait_ready`, and the cart's VM telling main that `main()` ran.
+# None of it is compiled otherwise.
+testing=[]
 default=[ "silt","headed","audio","studio","bin"] # "online_capable" ,  "headed" , "include_auto"
 # A game compiled in (./auto.game.png). On its own that is a player: add
 # `studio` for the editors and command strip over it.

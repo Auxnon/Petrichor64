@@ -86,7 +86,7 @@ impl ScreenLayer {
                 // Try to upgrade and resize the LuaImg
                 if let Some(weak) = weak_ref {
                     if let Some(mut lua_img) = weak.upgrade() {
-                        lua_img.downcast_mut(|img: &mut crate::lua_img::LuaImg| {
+                        let _ = lua_img.downcast_mut(|img: &mut crate::lua_img::LuaImg| {
                             img.resize(size[0], size[1]);
                             Ok(())
                         });
@@ -649,7 +649,7 @@ impl Gui {
                 &mut self.trinary_layer,
             ]
         };
-        #[allow(unused_mut, unused_variables)]
+        #[allow(unused_mut, unused_variables, unused_assignments)]
         let mut shown = None;
         for layer in layers.into_iter() {
             let t = &layer.texture.texture;
@@ -664,6 +664,8 @@ impl Gui {
         if let Some(layer) = shown {
             layer.last = Some(img);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = shown;
     }
 
     #[cfg(feature = "headed")]
@@ -955,10 +957,13 @@ impl Gui {
 struct Notif {
     message: String,
     lifetime: u16,
+    #[allow(dead_code)]
     error: bool,
     dest: i32,
     position: i32,
+    #[allow(dead_code)]
     expired: bool,
+    #[allow(dead_code)]
     image: Option<RgbaImage>,
 }
 
@@ -995,6 +1000,7 @@ impl Notif {
 pub type PreGuiMorsel = (RgbaImage, RgbaImage, RgbaImage, [u32; 2]);
 pub struct GuiMorsel {
     pub letters: Arc<RgbaImage>,
+    #[allow(dead_code)]
     pub size: [u32; 2],
 }
 
@@ -1068,6 +1074,7 @@ impl GuiMorsel {
     //     direct_pixel(self.get_targ(), s[0], s[1], x, y, rgb.to_array());
 
     // }
+    #[allow(dead_code)]
     pub fn resize(&mut self, w: u32, h: u32) {
         self.size = [w, h];
         println!("morself gui {} {}", w, h);
@@ -1254,7 +1261,7 @@ fn adeval(st: &str, l: u32) -> i32 {
             (l as f32 * (n / 100.)) as i32
         }
     } else if st.ends_with("@") {
-        let n = st[0..st.len() - 1].parse::<u32>().unwrap_or(0);
+        let _n = st[0..st.len() - 1].parse::<u32>().unwrap_or(0);
         0
     } else {
         st.parse::<i32>().unwrap_or(0)
@@ -1381,6 +1388,34 @@ pub fn direct_text(
     direct_text_raw(target, letters.borrow(), txt, xx, yy, c, cased)
 }
 
+/// The font is one sheet of 256 glyphs, so typographic punctuation from
+/// pasted or generated text is drawn as its plain keyboard spelling instead
+/// of all falling on the last glyph. An ellipsis becomes three dots, so it
+/// is three cells wide.
+pub fn plain_glyphs(c: char) -> impl Iterator<Item = char> {
+    let s: &'static str = match c {
+        '\u{2010}'..='\u{2015}' | '\u{2212}' => "-",
+        '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' | '\u{2032}' => "'",
+        '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' | '\u{2033}' => "\"",
+        '\u{2026}' => "...",
+        '\u{2022}' | '\u{2023}' | '\u{25CF}' | '\u{25E6}' | '\u{2219}' => "*",
+        '\u{2190}' => "<",
+        '\u{2192}' => ">",
+        '\u{2191}' => "^",
+        '\u{2193}' => "v",
+        '\u{00A0}' | '\u{2000}'..='\u{200A}' | '\u{202F}' => " ",
+        // zero-width space, joiners and the byte order mark draw nothing
+        '\u{200B}'..='\u{200D}' | '\u{FEFF}' => "",
+        _ => "",
+    };
+    let own = match c {
+        '\u{200B}'..='\u{200D}' | '\u{FEFF}' => None,
+        _ if s.is_empty() => Some(c),
+        _ => None,
+    };
+    s.chars().chain(own)
+}
+
 /** Even rawer! Just hand us the i32 positions. Returns the line count */
 pub fn direct_text_raw(
     target: &mut RgbaImage,
@@ -1405,7 +1440,7 @@ pub fn direct_text_raw(
     for (i, line) in txt.lines().enumerate() {
         let ly = yy + i as i32 * (LETTER_SIZE as i32 + 2);
         let mut lx = xx + (0) as i32;
-        for c in line.chars() {
+        for c in line.chars().flat_map(plain_glyphs) {
             let mut ind = c as u32;
             if ind > 255 {
                 ind = 255;
@@ -1524,7 +1559,7 @@ struct TextMap {
     new_color: Rgba<u8>,
 }
 impl ColorMap for TextMap {
-    fn index_of(&self, color: &Self::Color) -> usize {
+    fn index_of(&self, _color: &Self::Color) -> usize {
         // color.
         todo!()
     }
@@ -1645,5 +1680,19 @@ mod blend_tests {
             Vec4::new(0., 1., 0., 1.),
             Some(i(3)),
         );
+    }
+}
+
+#[cfg(test)]
+mod plain_tests {
+    #[test]
+    fn typographic_punctuation_is_spelled_plainly() {
+        let plain = |t: &str| t.chars().flat_map(super::plain_glyphs).collect::<String>();
+        assert_eq!(
+            plain("a\u{2014}b\u{2026} \u{201C}hi\u{201D} it\u{2019}s"),
+            "a-b... \"hi\" it's"
+        );
+        assert_eq!(plain("\u{2022}\u{00A0}x\u{200B}y \u{2192}"), "* xy >");
+        assert_eq!(plain("plain ~ \u{00E9}"), "plain ~ \u{00E9}");
     }
 }

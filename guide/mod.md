@@ -93,6 +93,19 @@ mod("axes", {
 })
 ```
 
+A segment can also be written as its own pair, and a longer list is a run
+joined end to end. With flat endpoints, the pairs come first to last:
+
+```lua
+mod("frame", {
+    l = {
+        { { 0, 0, 0 }, { 1, 0, 0 } },                       -- one segment
+        { { 0, 0, 1 }, { 1, 0, 1 }, { 1, 1, 1 }, { 0, 1, 1 } }, -- three, joined
+    },
+    lw = 0.02,
+})
+```
+
 `scale` (polygon and line methods) multiplies every position before the model is
 packed. Model vertices are stored at 1/16 of a unit, so a fine mesh — a thin grid
 line, a small handle — loses its shape; build it `scale` times larger and show it

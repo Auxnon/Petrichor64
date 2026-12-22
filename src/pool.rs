@@ -6,8 +6,10 @@ use silt_lua::userdata::WeakWrapper;
 
 use crate::lua_ent::LuaEnt;
 
+#[allow(dead_code)]
 pub type Shared<'a, T> = Rc<RefCell<Option<atomicell::Ref<'a, T>>>>;
 pub type SharedMut<'a, T> = Rc<RefCell<Option<atomicell::RefMut<'a, T>>>>;
+#[allow(dead_code)]
 pub type AtomicImage = Arc<AtomicCell<RgbaImage>>;
 pub struct SharedPool {
     pub ent_list: Arc<AtomicCell<Vec<LuaEnt>>>,
@@ -86,7 +88,7 @@ impl<'a> LocalPool<'a> {
     pub fn check_lock(&mut self, pool: &'a SharedPool) {
         if !self.active {
             self.active = true;
-            pool.localize(self);
+            let _ = pool.localize(self);
         }
     }
 }

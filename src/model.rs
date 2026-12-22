@@ -37,8 +37,11 @@ pub struct ModelPacket {
 }
 
 pub struct ModelManager {
+    #[allow(non_snake_case)]
     pub CUBE: Rc<Model>,
+    #[allow(non_snake_case)]
     pub PLANE: Rc<Model>,
+    #[allow(non_snake_case)]
     pub DICTIONARY: HashMap<String, Rc<Model>>,
     /// Models loaded from a glb/gltf file: name -> (bundle, the path it was
     /// loaded from; empty for a packed game). A model `mod()` (re)defines is
@@ -87,6 +90,7 @@ impl ModelManager {
             index_format: wgpu::IndexFormat::Uint32,
             skin: None,
         };
+        #[allow(non_snake_case)]
         let PLANE = Rc::new(plane_model);
 
         let (cube_vertex_data, cube_index_data) = create_cube(16); // TODO 16
@@ -118,7 +122,9 @@ impl ModelManager {
             index_format: wgpu::IndexFormat::Uint32,
             skin: None,
         };
+        #[allow(non_snake_case)]
         let CUBE = Rc::new(cube_model);
+        #[allow(non_snake_case)]
         let mut DICTIONARY = HashMap::new();
 
         DICTIONARY.insert("cube".to_string(), CUBE.clone());
@@ -178,7 +184,7 @@ impl ModelManager {
         }
     }
 
-    pub fn search_model(&self, str: &String, bundle: Option<u8>) -> Vec<String> {
+    pub fn search_model(&self, str: &String, _bundle: Option<u8>) -> Vec<String> {
         let searcher = str.to_lowercase();
         let mut v = vec![];
         for i in self.DICTIONARY.keys() {
@@ -202,7 +208,7 @@ impl ModelManager {
         image_data: Vec<gltf::image::Data>,
 
         loggy: &mut Loggy,
-        debug: bool,
+        _debug: bool,
     ) {
         let p = std::path::PathBuf::from(&str);
         match p.file_stem() {
@@ -238,7 +244,6 @@ impl ModelManager {
                     uv_arr
                 };
 
-                let mut first_instance = true;
                 let mut meshes = vec![];
 
                 // The first skin bound to a node: its skeleton applies to the
@@ -267,7 +272,6 @@ impl ModelManager {
                     }
                     .to_lowercase();
 
-                    first_instance = true;
                     for primitive in mesh.primitives() {
                         // primitive.attributes().for_each(|(name, _)| {
                         //     name.
@@ -512,7 +516,7 @@ impl ModelManager {
                 })
                 .collect::<Vec<[i8; 3]>>()
         };
-        let single_texture = t_count == 1;
+        let _single_texture = t_count == 1;
         let vertices = if uvs_match_v || t_count > 0 {
             if t_count == 1 {
                 #[cfg(feature = "headed")]
@@ -1091,6 +1095,7 @@ pub fn create_plane(size: i16, offset: Option<IVec3>, uv: Option<Vec4>) -> (Vec<
     (vertex_data.to_vec(), index_data.to_vec())
 }
 
+#[allow(dead_code)]
 fn build_model(
     #[cfg(feature = "headed")] device: &Device,
     base_name: &str,

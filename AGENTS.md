@@ -71,7 +71,8 @@ What still differs:
 - **Fog distance is in internal units, about 16× world units.** `fog(2600)`
   gives roughly 160 tiles. A small world needs much bigger numbers than you'd guess.
 - The sky is a raster you can paint (gradients, stars, a moon). Roomer's
-  `scripts/env.lua` does day and night.
+  `scripts/env.lua` does day and night. A resize remakes it empty, so
+  paint it again from `draw(w, h)`.
 
 ## Skinned, animated glTF characters
 

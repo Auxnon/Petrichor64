@@ -63,7 +63,7 @@ pub fn trace(core: &mut Core, mx_persp: Mat4, mx_view: Mat4) {
     // let persp2 = nalgebra::Perspective3::new(aspect, 0.785398, 1., 1600.);
 
     //let cam_center = vec4(0., 0., 0., 1.);
-    let cam_center = vec3(
+    let _cam_center = vec3(
         core.global.cam_pos.x,
         core.global.cam_pos.x,
         core.global.cam_pos.z,
@@ -133,11 +133,11 @@ pub fn trace(core: &mut Core, mx_persp: Mat4, mx_view: Mat4) {
 
     let dir = (near_unproj - far_unproj).normalize();
 
-    let pv = vec3(0., 0., 0.);
+    let _pv = vec3(0., 0., 0.);
     let pn = vec3(0., 0., 1.);
     let denominator = pn.dot(dir);
     let numerator = pn.dot(near_unproj) + 4.;
-    let t = -numerator / denominator;
+    let _t = -numerator / denominator;
     // let out_point = dir; //near_unproj + t * dir;
     let out_point = dir;
 
@@ -195,7 +195,7 @@ pub fn trace(core: &mut Core, mx_persp: Mat4, mx_view: Mat4) {
 
     // let out_point;
 
-    let plane_collide = false;
+    let _plane_collide = false;
 
     // Calculate distance of intersection point from r.origin.
     // let denominator = planeP.dot(dir); // Vector3.Dot(p.Normal, ray.Direction);

@@ -416,7 +416,10 @@ pub enum Input {
         code: winit::keyboard::KeyCode,
         pressed: bool,
     },
-    /// Typed text, for the console.
+    /// Typed text as the system made it (layout, shift, repeat, an input
+    /// method's commit): the console's line while it's open, otherwise the
+    /// cart's `cin(true)`. Not sent on to the cart while ctrl, alt or the
+    /// logo key is held.
     Text(String),
     /// The modifier keys as they are now (self-heals a lost key-up).
     Modifiers {

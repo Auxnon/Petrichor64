@@ -46,3 +46,37 @@ if h ~= nil and h.tex ~= nil then
 	tex(im)
 end
 ```
+
+## hit.pick
+
+_what of your own scene is under the pointer_
+
+```lua
+---@type fun(x?:number, y?:number):table|nil
+function hit.pick(x, y)
+```
+
+The same ray-cast for any app, over its own entities and tiles: the nearest
+one under the pointer, or under screen point `x, y`, as the table above, or
+`nil`. `id` is the entity's `id` field, so keep the entities you want to
+click in a table by id.
+
+```lua
+function loop()
+    local m = mus()
+    if m.m1 then
+        local h = hit.pick()
+        if h ~= nil and h.kind == "ent" then
+            local e = buttons[h.id]
+            if e ~= nil then
+                press(e)
+            end
+        end
+    end
+end
+```
+
+It reads the camera the scene was last drawn with, so it is one frame behind
+a camera you moved this loop, and it waits on the main thread: call it on a
+click, not for every entity every frame.
+

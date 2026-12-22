@@ -149,6 +149,7 @@ impl Core {
                     }
                     LuaTalk::Resize(w, h) => HostToVm::Resize(w, h),
                     LuaTalk::Drop(s) => HostToVm::Drop(s),
+                    LuaTalk::Text(s) => HostToVm::Text(s),
                     LuaTalk::Call(k, v) => HostToVm::Call(k, v),
                     LuaTalk::Doze(now) => HostToVm::Doze(now),
                     LuaTalk::Close => HostToVm::Close,

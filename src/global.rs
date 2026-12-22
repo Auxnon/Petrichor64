@@ -29,6 +29,10 @@ use crate::post::ScreenBinds;
 use glam::{vec2, vec3, vec4, Vec2, Vec3, Vec4};
 /** Global variable container intended for main thread only */
 pub struct Global {
+    /// The scene resolution a host asked for (`Instance::set_resolution`),
+    /// in place of the 720 columns a cart starts with. Kept through loads;
+    /// the cart's own `attr{resolution}` still wins.
+    pub host_resolution: Option<f32>,
     // pub values: HashMap<String, f32>,
     pub debug: bool,
     pub mouse_pos: Vec2,
@@ -189,6 +193,7 @@ impl Global {
             debug_camera_pos: vec3(0., 0., 0.),
             cursor_projected_pos: vec3(0., 0., 0.),
             last_cam_matrices: None,
+            host_resolution: None,
             debug: false,
             fps: 0.,
             fullscreen: false,
@@ -284,6 +289,9 @@ impl Global {
         #[cfg(feature = "headed")]
         {
             self.screen_effects = ScreenBinds::new();
+            if let Some(res) = self.host_resolution {
+                self.screen_effects.crt_resolution = res;
+            }
         }
         // self.boot_state = false;
         self.pending_load = None;
@@ -347,6 +355,9 @@ impl Global {
         #[cfg(feature = "headed")]
         {
             self.screen_effects = ScreenBinds::new();
+            if let Some(res) = self.host_resolution {
+                self.screen_effects.crt_resolution = res;
+            }
         }
         // Distance fog/lighting are set by Lua (`fog`/`lum`), not `attr`, but
         // leak the exact same way if left out of a per-load reset — see
@@ -475,6 +486,12 @@ mod tests {
         assert_eq!(g.chip, 0, "chip must reset to R00");
         assert_eq!(g.monitor, 0, "monitor must reset to LCD");
         assert!(!g.locked, "and the console lock still clears");
+
+        // What a host asked for is not the app's, and stays.
+        g.host_resolution = Some(0.);
+        g.screen_effects.crt_resolution = 999.;
+        g.clean_app_attrs();
+        assert_eq!(g.screen_effects.crt_resolution, 0.);
     }
 
     /// Distance fog (the `fog()` native's `fog_color`, not `attr`'s screen-effect

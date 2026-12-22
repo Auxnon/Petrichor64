@@ -79,6 +79,7 @@ pub struct Core {
     // frame pacing comes from requestAnimationFrame + ControlFlow::WaitUntil, so
     // the LoopHelper is simply absent there.
     #[cfg(not(target_arch = "wasm32"))]
+    #[allow(deprecated)]
     pub loop_helper: spin_sleep::LoopHelper,
     pub tex_manager: TexManager,
     pub model_manager: ModelManager,
@@ -125,6 +126,9 @@ pub struct Core {
     /// `reload` on the web, where there's no folder to read the cart from
     /// again: the web host fetches it again and rebuilds the VM from it.
     pub web_reload: bool,
+    /// Typed text not yet posted to the cart's worker (`HostToVm::Text`).
+    #[cfg(target_arch = "wasm32")]
+    pub web_typed: Vec<String>,
     /// The VM worker's ask main hasn't answered yet (`ask.rs`): polled after
     /// each tick, and the worker gets no loop while it waits.
     #[cfg(target_arch = "wasm32")]
@@ -274,6 +278,7 @@ impl<'core> Core {
 
         let world = World::new(loggy.make_sender());
         #[cfg(not(target_arch = "wasm32"))]
+        #[allow(deprecated)]
         let loop_helper = spin_sleep::LoopHelper::builder()
             .report_interval_s(0.5) // report every half a second
             .build_with_target_rate(60.0); // limit to X FPS if possible
@@ -376,6 +381,8 @@ impl<'core> Core {
             overlay_res: None,
             nil_return: None,
             web_reload: false,
+            #[cfg(target_arch = "wasm32")]
+            web_typed: vec![],
             #[cfg(target_arch = "wasm32")]
             web_ask: None,
             #[cfg(all(feature = "headed", target_arch = "wasm32"))]
@@ -497,6 +504,8 @@ impl<'core> Core {
             overlay_res: None,
             nil_return: None,
             web_reload: false,
+            #[cfg(target_arch = "wasm32")]
+            web_typed: vec![],
             #[cfg(target_arch = "wasm32")]
             web_ask: None,
             #[cfg(all(feature = "headed", target_arch = "wasm32"))]
@@ -831,6 +840,24 @@ impl Core {
                 return;
             }
         }
+    }
+
+    /// Typed text for the cart that has the keys (`cin(true)`).
+    pub(crate) fn typed(&mut self, text: &str) {
+        let owner = self.bundle_manager.input_owner();
+        let Some(b) = self.bundle_manager.bundles.get(&owner) else {
+            return;
+        };
+        if b.asleep || b.paused {
+            return;
+        }
+        let sent = b.lua.text(text);
+        // the web's cart has no Lua line on main: its host posts these
+        #[cfg(target_arch = "wasm32")]
+        if !sent && owner == 0 {
+            self.web_typed.push(text.to_string());
+        }
+        let _ = sent;
     }
 
     /// The posted calls not yet handed to the VM worker

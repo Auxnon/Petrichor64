@@ -76,12 +76,17 @@ pub enum TileResponse {
 pub struct WorldInstance {
     pub bundle_id: u8,
     /** a really basic UUID, just incrementing from 0..n is fine internally, can we even go higher then 4294967295 (2^32 -1 is u32 max)?*/
+    #[allow(non_snake_case)]
     pub COUNTER: u32,
     /** map our texture strings to their integer value for fast lookup and 3d grid insertion*/
+    #[allow(non_snake_case)]
     pub INT_TEX_DICTIONARY: HashMap<String, u32>,
+    #[allow(non_snake_case)]
     pub INT_TEX_REVERSE_DICTIONARY: HashMap<u32, String>,
     // pub INT_TEX_MAP: FxHashMap<u32, Vec4>,
+    #[allow(non_snake_case)]
     pub INT_MODEL_DICTIONARY: HashMap<String, u32>,
+    #[allow(non_snake_case)]
     pub INT_MODEL_REVERSE_DICTIONARY: HashMap<u32, String>,
     // pub INT_MODEL_MAP: FxHashMap<u32, Arc<OnceCell<Model>>>,
 }
@@ -448,7 +453,7 @@ impl World {
                         response.send(TileResponse::Bounds(layer.bounds())),
                         &loggy,
                     ),
-                    (TileCommand::Check(), response) => {
+                    (TileCommand::Check(), _response) => {
                         let chunks = layer.get_dirty();
                         let dropped = layer.dropped;
                         if dropped {
@@ -456,7 +461,7 @@ impl World {
                             layer.dropped = false;
                         }
                         if !chunks.is_empty() || dropped {
-                            pitcher.send((bundle_id, MainCommmand::WorldSync(chunks, dropped)));
+                            let _ = pitcher.send((bundle_id, MainCommmand::WorldSync(chunks, dropped)));
                         }
                     }
                     (TileCommand::Is(tile), response) => res_handle(
@@ -652,13 +657,13 @@ impl World {
     }
 
     pub fn get_chunk_models(&mut self) -> Vec<&ChunkModel> {
-        let (tx, rx) = sync_channel::<TileResponse>(0);
+        let (tx, _rx) = sync_channel::<TileResponse>(0);
 
         // ping all instances asyncronously
         self.senders.values().for_each(|sender| {
             match sender.send((TileCommand::Check(), tx.clone())) {
                 Ok(_) => {}
-                Err(e) => {
+                Err(_e) => {
                     // println!("error sending check command: {}", e);
                 }
             }
@@ -919,7 +924,7 @@ impl World {
                 match sender.send((TileCommand::Destroy(), tx)) {
                     Ok(_) => match rx.recv() {
                         Ok(TileResponse::Success(true)) => {
-                            self.loggy.send((
+                            let _ = self.loggy.send((
                                 LogType::World,
                                 format!("destroyed world instance {}", bundle_id),
                             ));
@@ -1013,7 +1018,7 @@ impl World {
                                     m.tex_names.insert(name.to_lowercase(), i);
                                 }
                                 _ => {
-                                    self.loggy.send((
+                                    let _ = self.loggy.send((
                                         LogType::WorldError,
                                         format!("no world tex mapper for bundle {}", bundle_id),
                                     ));
@@ -1061,7 +1066,7 @@ impl World {
                                 m.tex_names.insert(name.to_lowercase(), i);
                             }
                             _ => {
-                                self.loggy.send((
+                                let _ = self.loggy.send((
                                     LogType::WorldError,
                                     format!("no world tex mapper for bundle {}", bundle_id),
                                 ));
@@ -1073,7 +1078,7 @@ impl World {
                     }
                 }
                 _ => {
-                    self.loggy.send((
+                    let _ = self.loggy.send((
                         LogType::WorldError,
                         format!("err::no world tex mapper for bundle {}", bundle_id),
                     ));
@@ -1095,7 +1100,7 @@ impl World {
                             m.model_map.insert(i, model);
                         }
                         _ => {
-                            self.loggy.send((
+                            let _ = self.loggy.send((
                                 LogType::WorldError,
                                 format!("no world model mapper for bundle {}", bundle_id),
                             ));
@@ -1158,11 +1163,11 @@ impl World {
                 );
             });
         });
-        self.senders.iter().for_each(|(k, v)| {
+        self.senders.iter().for_each(|(_k, v)| {
             let (tx, rx) = sync_channel::<TileResponse>(0);
-            if let Ok(r) = v.send((TileCommand::Stats(), tx)) {
+            if let Ok(_r) = v.send((TileCommand::Stats(), tx)) {
                 // we don't have to wait this is just to preserve output order
-                rx.recv();
+                let _ = rx.recv();
             }
             // println!("--sender id{}-> #{}", k, v.len());
         });
@@ -1176,7 +1181,7 @@ fn res_handle(
     match res {
         Ok(_) => {}
         Err(er) => {
-            loggy.send((
+            let _ = loggy.send((
                 LogType::WorldError,
                 format!("Failed to respond::{}", er.to_string()),
             ));

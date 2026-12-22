@@ -9,6 +9,9 @@
 //! This module is only layout, hit testing and pixels, in gui-layer pixels, so
 //! it can be tested without an engine. `Core` (root.rs) owns the state and
 //! acts on what was pressed.
+// Layout and pixels are built and unit-tested in every build; only a studio
+// build draws them.
+#![cfg_attr(not(feature = "studio"), allow(dead_code))]
 
 use image::{Rgba, RgbaImage};
 

@@ -525,6 +525,7 @@ mod bundle_name_tests {
 /// A stored (uncompressed) zip of `entries`, after `header` if there is one:
 /// a PNG in front makes it a `.game.png`.
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "studio"), allow(dead_code))]
 pub fn write_bundle(
     entries: Vec<(String, Vec<u8>)>,
     header: Option<Vec<u8>>,

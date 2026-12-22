@@ -112,7 +112,7 @@ impl<'lua> Ent {
         angle: f32,
         scale: f32,
         rotation: f32,
-        asset: String,
+        _asset: String,
         tex_name: String,
         model_name: String,
         uniform_offset: wgpu::DynamicOffset,

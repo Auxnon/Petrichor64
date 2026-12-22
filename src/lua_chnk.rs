@@ -1,6 +1,6 @@
 //! The `chnk` userdata: a box of tiles a script holds, places with
 //! `tile(chnk, x, y, z)` and saves with `chnk:save(path)`. See `chnk.rs`.
-use std::sync::{mpsc::Sender, Arc};
+use std::sync::Arc;
 
 use silt_lua::prelude::UserData;
 use silt_lua::{
@@ -10,7 +10,6 @@ use silt_lua::{
 
 use crate::chnk::Chnk;
 use crate::command::MainCommmand;
-use crate::lua_define::MainPacket;
 
 pub struct LuaChnk {
     pub data: Arc<Chnk>,

@@ -1,13 +1,9 @@
 use crate::host::Request;
-#[cfg(feature = "audio")]
-use crate::sound::{self, SoundCommand};
 use crate::{ent::EntityUniforms, global::GuiStyle, post::Post, texture::TexTuple};
 use crate::{global::GuiParams, render, texture::TexManager};
 use bytemuck::{Pod, Zeroable};
 use glam::{vec2, vec3, Mat4};
 use std::mem;
-#[cfg(feature = "audio")]
-use std::sync::mpsc::channel;
 use std::sync::Arc;
 use wgpu::{util::DeviceExt, BindGroup, Buffer, CompositeAlphaMode, RenderPipeline, Texture};
 use wgpu::{BackendOptions, ExperimentalFeatures, Features, Trace};
@@ -19,6 +15,7 @@ pub struct Gfx<'w> {
     pub uniform_buf: Buffer,
     pub uniform_alignment: u64,
     pub entity_bind_group: BindGroup,
+    #[allow(dead_code)]
     entity_uniform_buf: Buffer,
     pub main_bind_group: BindGroup,
     pub master_texture: Texture,

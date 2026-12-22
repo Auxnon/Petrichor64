@@ -54,6 +54,7 @@ use silt_lua::prelude::{LuaError, Table, Value};
 use piccolo::{Context, Lua, Table};
 
 #[cfg(feature = "silt")]
+#[allow(dead_code)]
 type ExtError = LuaError;
 #[cfg(feature = "picc")]
 type ExtError<'a> = LuaError<'a>;
@@ -198,7 +199,7 @@ fn run_con_sys_single(
                 LogType::Config,
                 &format!("killing lua instance {bundle_id}"),
             );
-            main_bundle.lua.die();
+            let _ = main_bundle.lua.die();
         }
         "bundles" => {
             core.loggy
@@ -733,6 +734,8 @@ pub fn command_docs() -> Result<HashMap<String, (String, String)>, P64Error> {
     Ok(COMMAND_DOCS.with(|d| d.borrow().iter().cloned().collect()))
 }
 
+// Without sound the sound natives are stubs that read none of their arguments.
+#[cfg_attr(not(feature = "audio"), allow(unused_variables))]
 pub fn init_lua_sys<'a, 'gc>(
     #[cfg(feature = "picc")] ctx: &Context<'gc>,
     #[cfg(feature = "silt")] vm_init: &mut VM<'gc>,
@@ -761,7 +764,7 @@ pub fn init_lua_sys<'a, 'gc>(
     gamepad: Rc<RefCell<Pad>>,
     ent_counter: Rc<Mutex<u64>>,
     loggy: Sender<(LogType, String)>,
-    shared: LocalPool,
+    _shared: LocalPool,
     // The instance's skeletons and clock (`skeleton::Rig`).
     rig: std::sync::Arc<crate::skeleton::Rig>,
 ) -> Result<(), P64Error>
@@ -801,7 +804,7 @@ pub fn init_lua_sys<'a, 'gc>(
     // lua_globals.set("_default_func", default_func);
     //
     let mut compiler = Compiler::new();
-    let gui = gui_in.clone();
+    let _gui = gui_in.clone();
 
     // `audio: false`: the sound natives stay registered but send into a channel
     // nobody listens on. Their sends all ignore a closed channel, so a cart's
@@ -833,14 +836,12 @@ pub fn init_lua_sys<'a, 'gc>(
     //     Ok(())
     // });
 
-    #[macro_export]
     macro_rules! lua {
         ($name:expr,$closure:expr,$desc:expr,$exam:expr) => {
             lua_lib!($name, $closure, $desc, $exam);
         };
     }
 
-    #[macro_export]
     macro_rules! lua_lib {
         ($name:expr,$closure:expr,$desc:expr,$exam:expr) => {
             #[cfg(debug_assertions)]
@@ -898,7 +899,7 @@ pub fn init_lua_sys<'a, 'gc>(
             println!("cout: {:?}", args.len());
             #[cfg(feature = "headed")]
             {
-                aux_loggy.send((LogType::Lua, args.iter().join(", ")));
+                let _ = aux_loggy.send((LogType::Lua, args.iter().join(", ")));
             }
             #[cfg(not(feature = "headed"))]
             {
@@ -1206,7 +1207,7 @@ function tset(name, tiles, opts) end"
                 Some(s) => s,
                 None => 16,
             };
-            pitcher.send((bundle_id, MainCommmand::Anim(name, items, anim_speed)));
+            let _ = pitcher.send((bundle_id, MainCommmand::Anim(name, items, anim_speed)));
             Ok(true)
         },
         "Set an animation by passing in series of textures",
@@ -1236,7 +1237,11 @@ function key(key, volatile) end"
 
     lua!(
         "cin",
-        move |_, mc, _: ()| {
+        move |_, mc, typed: Option<bool>| {
+            if typed == Some(true) {
+                let s = crate::lua_define::TYPED.with(|t| t.borrow().clone());
+                return Ok(lstr(mc, s));
+            }
             let h: String = diff_keys
                 .borrow()
                 .iter()
@@ -1246,10 +1251,11 @@ function key(key, volatile) end"
 
             Ok(lstr(mc, h))
         },
-        "Get a string of all keys pressed",
+        "Get a string of all keys pressed, or with true the text typed since the last loop",
         "   
+---@param typed boolean?
 ---@return string
-function cin() end"
+function cin(typed) end"
     );
 
     let touch_mice = Rc::clone(&mice);
@@ -1399,11 +1405,11 @@ function make(asset, x, y, z, scale) end"
 
     // single usage method for entity duplication only means it's not listed
     let pitcher = main_pitcher.clone();
-    vm_init.register_native_function(mc_in, "_make", move |v, mc, ud: Value| {
+    vm_init.register_native_function(mc_in, "_make", move |_v, _mc, ud: Value| {
         // lent: Arc<std::sync::Mutex<LuaEnt>>
         // MARK required 1
         if let Value::UserData(lent) = ud {
-            let id = *ent_counter2.lock();
+            let _id = *ent_counter2.lock();
             let lb = lent.borrow();
             if lb.is_type::<LuaEnt>() {
                 let l2 = lb.clone();
@@ -1425,7 +1431,7 @@ function make(asset, x, y, z, scale) end"
     lua!(
         "lot",
         move |_, mc, (parent, child, how): (Value, Value, Option<Value>)| {
-            let Value::UserData(mut child) = child else {
+            let Value::UserData(child) = child else {
                 return Err(static_err("lot needs an entity to group"));
             };
             let parent_id = match parent {
@@ -1468,8 +1474,8 @@ function lot(parent, child, how) end"
     lua!(
         "kill",
         move |_, mc, ent: Value| {
-            if let Value::UserData(mut r) = ent {
-                r.borrow_mut(mc)
+            if let Value::UserData(r) = ent {
+                let _ = r.borrow_mut(mc)
                     .downcast_mut::<LuaEnt, _, _>(|ud| Ok(ud.kill()));
             }
             Ok(())
@@ -1836,7 +1842,68 @@ function mon(code) end"
     // to a channel-backed native and get its return value back — only fire-
     // and-forget (the `copy`->`_make` pattern) works there. A plain function
     // has full pitcher access like any other native, so that's the shape.
+    // A pick's hit as the table `app.pick` and `hit.pick` return.
+    macro_rules! pick_table {
+        ($vm:expr, $mc:expr, $hit:expr) => {{
+                let mut t = $vm.raw_table();
+                t.set_str($mc, "kind", lstr($mc, $hit.kind));
+                t.set_str($mc, "id", $hit.id as i64);
+                t.set_str($mc, "asset", lstr($mc, $hit.asset));
+                t.set_str($mc, "cx", $hit.cell[0] as i64);
+                t.set_str($mc, "cy", $hit.cell[1] as i64);
+                t.set_str($mc, "cz", $hit.cell[2] as i64);
+                t.set_str($mc, "dist", $hit.dist as f64);
+                t.set_str($mc, "x", $hit.point[0] as f64);
+                t.set_str($mc, "y", $hit.point[1] as f64);
+                t.set_str($mc, "z", $hit.point[2] as f64);
+                t.set_str($mc, "nx", $hit.normal[0] as f64);
+                t.set_str($mc, "ny", $hit.normal[1] as f64);
+                t.set_str($mc, "nz", $hit.normal[2] as f64);
+                if let Some((lo, hi)) = $hit.bounds {
+                    t.set_str($mc, "x0", lo[0] as f64);
+                    t.set_str($mc, "y0", lo[1] as f64);
+                    t.set_str($mc, "z0", lo[2] as f64);
+                    t.set_str($mc, "x1", hi[0] as f64);
+                    t.set_str($mc, "y1", hi[1] as f64);
+                    t.set_str($mc, "z1", hi[2] as f64);
+                }
+                if let Some((name, u, v, w, h, c)) = $hit.tex {
+                    t.set_str($mc, "tex", lstr($mc, name));
+                    t.set_str($mc, "u", u as i64);
+                    t.set_str($mc, "v", v as i64);
+                    t.set_str($mc, "tw", w as i64);
+                    t.set_str($mc, "th", h as i64);
+                    t.set_str($mc, "color", lstr($mc, hex_rgba(c)));
+                }
+                $vm.wrap_table($mc, t)
+        }};
+    }
+
     let mut hit = vm_init.raw_table();
+
+    let pitcher = main_pitcher.clone();
+    lua_lib!(
+        "pick",
+        move |vm, mc, (x, y): (Option<Value>, Option<Value>)| {
+            let at = match (x.as_ref().and_then(value_f32), y.as_ref().and_then(value_f32)) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            };
+            let (tx, rx) = sync_channel::<Option<PickOut>>(1);
+            lua_err!(pitcher.send((bundle_id, MainCommmand::AppPick(true, at, tx))));
+            let Ok(Some(hit)) = rx.recv() else {
+                return Ok(Value::Nil);
+            };
+            Ok(pick_table!(vm, mc, hit))
+        },
+        "What of this app's own scene is under the pointer (or screen point x, y): the entity or tile, where, and the texel it shows",
+        "
+---@param x? number screen x 0..1 (default: the pointer)
+---@param y? number screen y 0..1
+---@return {kind:string,id:integer,asset:string,cx:integer,cy:integer,cz:integer,dist:number,x:number,y:number,z:number,nx:number,ny:number,nz:number,x0:number,y0:number,z0:number,x1:number,y1:number,z1:number,tex:string?,u:integer?,v:integer?,tw:integer?,th:integer?,color:string?}|nil
+function hit.pick(x, y) end",
+        &mut hit
+    );
 
     let pitcher = main_pitcher.clone();
     lua_lib!(
@@ -1943,7 +2010,7 @@ function hit.grid(id) end",
     let sender = world_sender.clone();
     lua_lib!(
         "ray",
-        move |vm, mc, (name, a, b, c, d, e, f): (Value, Value, Value, Value, Value, Value, Value)| {
+        move |_vm, _mc, (name, a, b, c, d, e, f): (Value, Value, Value, Value, Value, Value, Value)| {
             let name = match name {
                 Value::String(s) if !s.to_string().is_empty() => Some(s.to_string()),
                 _ => None,
@@ -2654,10 +2721,10 @@ function hear(ch) end"
     );
 
     #[cfg(feature = "audio")]
-    let sing = singer.clone();
+    let _sing = singer.clone();
     lua!(
         "midi",
-        move |lu, mc, (action, name): (Option<String>, Option<String>)| {
+        move |_lu, _mc, (_action, _name): (Option<String>, Option<String>)| {
             // `audio: false`: no MIDI either (it plays the synth, and the device
             // and its event queue are shared by every instance in the process).
             if !audio_on {
@@ -4227,37 +4294,7 @@ function app.reload() end",
                 let Ok(Some(hit)) = rx.recv() else {
                     return Ok(Value::Nil);
                 };
-                let mut t = vm.raw_table();
-                t.set_str(mc, "kind", lstr(mc, hit.kind));
-                t.set_str(mc, "id", hit.id as i64);
-                t.set_str(mc, "asset", lstr(mc, hit.asset));
-                t.set_str(mc, "cx", hit.cell[0] as i64);
-                t.set_str(mc, "cy", hit.cell[1] as i64);
-                t.set_str(mc, "cz", hit.cell[2] as i64);
-                t.set_str(mc, "dist", hit.dist as f64);
-                t.set_str(mc, "x", hit.point[0] as f64);
-                t.set_str(mc, "y", hit.point[1] as f64);
-                t.set_str(mc, "z", hit.point[2] as f64);
-                t.set_str(mc, "nx", hit.normal[0] as f64);
-                t.set_str(mc, "ny", hit.normal[1] as f64);
-                t.set_str(mc, "nz", hit.normal[2] as f64);
-                if let Some((lo, hi)) = hit.bounds {
-                    t.set_str(mc, "x0", lo[0] as f64);
-                    t.set_str(mc, "y0", lo[1] as f64);
-                    t.set_str(mc, "z0", lo[2] as f64);
-                    t.set_str(mc, "x1", hi[0] as f64);
-                    t.set_str(mc, "y1", hi[1] as f64);
-                    t.set_str(mc, "z1", hi[2] as f64);
-                }
-                if let Some((name, u, v, w, h, c)) = hit.tex {
-                    t.set_str(mc, "tex", lstr(mc, name));
-                    t.set_str(mc, "u", u as i64);
-                    t.set_str(mc, "v", v as i64);
-                    t.set_str(mc, "tw", w as i64);
-                    t.set_str(mc, "th", h as i64);
-                    t.set_str(mc, "color", lstr(mc, hex_rgba(c)));
-                }
-                Ok(vm.wrap_table(mc, t))
+                Ok(pick_table!(vm, mc, hit))
             },
             "overlay only: what's under the pointer — the entity or tile, and the texture and texel it shows",
             "
@@ -5035,6 +5072,7 @@ fn list_models(
 }
 
 /** Error dumping helper */
+#[allow(dead_code)]
 fn res<E>(target: &str, r: Result<(), E>, loggy: &Sender<(LogType, String)>)
 where
     E: std::error::Error,
@@ -5116,8 +5154,9 @@ pub fn soft_reset(core: &mut Core, bundle_id: u8) -> bool {
     }
 }
 
+#[allow(dead_code)]
 pub fn load_from_string(core: &mut Core, sub_command: Option<&str>) {
-    load_app(core, sub_command, None, None, None);
+    let _ = load_app(core, sub_command, None, None, None);
 }
 
 /** Load an empty game state or bundle for issuing commands */
@@ -5182,7 +5221,7 @@ pub fn load_empty(core: &mut Core) {
 
     // let default = "function main() end function loop() end";
     // bundle.lua.async_load(&default.to_string());
-    bundle.call_main();
+    let _ = bundle.call_main();
     core.global.boot_state = true;
 }
 
@@ -5924,7 +5963,6 @@ async fn async_load_app(
                             };
 
                             // println!("it is {}", new_path);
-                            drop(file_name);
                             path.set_file_name(new_path);
                             if path.is_file() {
                                 let buff = crate::file_util::get_file_buffer_from_path(path)?;
@@ -6312,6 +6350,7 @@ pub type Pitcher = Sender<MainPacket>;
 pub use crate::ask::Pitcher;
 
 /** A tuple indicating if it's to be treated as an integer (true,val), or as a float percent (false,val)*/
+#[allow(dead_code)]
 pub type NumCouple = (bool, f32);
 pub enum MainCommmand {
     GetImg(String, SyncSender<(u32, u32, RgbaImage)>),
@@ -6468,6 +6507,9 @@ pub enum MainCommmand {
     AppTool(String, Option<String>, SyncSender<Option<String>>),
     /// An overlay's `doze()` hook has run: true when it may sleep now.
     DozeAnswer(bool),
+    /// The cart's `main()` has returned (`Instance::wait_ready`).
+    #[cfg(feature = "testing")]
+    Mained,
     /// `app.source(texture)`: the app's image file a texture can be saved to
     /// (path relative to the app), or why it can't.
     AppSource(String, SyncSender<Result<String, String>>),
@@ -6851,6 +6893,7 @@ pub fn numop(x: Option<Value>) -> LuaResponse {
         _ => LuaResponse::Integer(0),
     }
 }
+#[allow(dead_code)]
 fn nummold(x: Value) -> NumCouple {
     match x {
         Value::Integer(i) => (true, i as f32),
@@ -6939,7 +6982,7 @@ fn nummold(x: Value) -> NumCouple {
 fn table_hasher(table: &Table) -> Vec<(String, ValueMap)> {
     let mut data = vec![];
     for (key, val) in table.iter() {
-        let str_key = if let Some(str_key) = match key {
+        let _str_key = if let Some(str_key) = match key {
             Value::String(s) => Some(s.to_string()),
 
             Value::Integer(i) => Some(i.to_string()),
@@ -6955,7 +6998,7 @@ fn table_hasher(table: &Table) -> Vec<(String, ValueMap)> {
                     ValueMap::Array(
                         t.borrow()
                             .iter()
-                            .filter_map(|(k, v)| match v {
+                            .filter_map(|(_k, v)| match v {
                                 Value::String(s) => Some(ValueMap::String(s.to_string())),
                                 Value::Integer(i) => Some(ValueMap::Integer(i64_to_i32(*i))),
                                 Value::Number(n) => Some(ValueMap::Float(*n as f32)), // TODO inaccurate
@@ -7076,6 +7119,58 @@ fn point_list<'v>(t: &Table<'v>, key: &str) -> Option<Vec<[f32; 3]>> {
     }
 }
 
+/// One point of a list: a vec3 or a table of three numbers. None for a table
+/// of tables, which is a list of points itself.
+fn point_of(v: &Value) -> Option<[f32; 3]> {
+    match v {
+        #[cfg(feature = "silt")]
+        Value::Vec3(p) => Some([p.x, p.y, p.z]),
+        Value::Table(p) => {
+            let p = p.borrow();
+            match p.getn(1) {
+                Some(Value::Table(_)) => None,
+                #[cfg(feature = "silt")]
+                Some(Value::Vec3(_)) => None,
+                _ => Some(p.to_array::<f32, 3>()),
+            }
+        }
+        _ => Some([0., 0., 0.]),
+    }
+}
+
+/// The line form's `l` as endpoints taken in pairs. Each entry is a point
+/// (the flat list of endpoints) or a list of points: a segment written as its
+/// own pair, or a longer run joined end to end.
+fn line_points<'v>(t: &Table<'v>) -> Option<Vec<[f32; 3]>> {
+    let Value::Table(inner) = t.str_value("l") else {
+        return None;
+    };
+    let tb = inner.borrow();
+    let mut out = Vec::new();
+    let mut i = 1;
+    while let Some(v) = tb.getn(i) {
+        i += 1;
+        if let Some(p) = point_of(&v) {
+            out.push(p);
+            continue;
+        }
+        let Value::Table(run) = v else { continue };
+        let run = run.borrow();
+        let mut last: Option<[f32; 3]> = None;
+        let mut k = 1;
+        while let Some(pv) = run.getn(k) {
+            k += 1;
+            let p = point_of(&pv).unwrap_or([0., 0., 0.]);
+            if let Some(a) = last {
+                out.push(a);
+                out.push(p);
+            }
+            last = Some(p);
+        }
+    }
+    Some(out)
+}
+
 /// The polygon (`p` + `f`) and line (`l`) forms shared by `mod()` and `glb()`.
 /// None if the table is neither, so the caller falls through to its other forms.
 ///
@@ -7161,7 +7256,7 @@ fn mesh_from_table<'v>(
             Ok(m) => m,
             Err(e) => return Some(Err(e)),
         }
-    } else if let Some(pts) = point_list(t, "l") {
+    } else if let Some(pts) = line_points(t) {
         let lw = ordered_list::<f32>(t, "lw", vm, mc).unwrap_or_default();
         let lu = ordered_list::<[f32; 2]>(t, "lu", vm, mc).unwrap_or_default();
         crate::gltf_io::MeshData::from_lines(&pts, &lw, &lu)
@@ -7308,7 +7403,7 @@ fn convert_quads(q: Vec<[f32; 3]>) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2
         };
 
         //rotate quad_norm by rotmat
-        let new_quad_norm = [
+        let _new_quad_norm = [
             rotmat[0][0] * quad_norm[0] + rotmat[0][1] * quad_norm[1] + rotmat[0][2] * quad_norm[2],
             rotmat[1][0] * quad_norm[0] + rotmat[1][1] * quad_norm[1] + rotmat[1][2] * quad_norm[2],
             rotmat[2][0] * quad_norm[0] + rotmat[2][1] * quad_norm[1] + rotmat[2][2] * quad_norm[2],
@@ -7343,7 +7438,7 @@ fn convert_quads(q: Vec<[f32; 3]>) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2
         ];
 
         //rotate v4dir
-        let v4dir = [
+        let _v4dir = [
             rotmat[0][0] * v4dir[0] + rotmat[0][1] * v4dir[1] + rotmat[0][2] * v4dir[2],
             rotmat[1][0] * v4dir[0] + rotmat[1][1] * v4dir[1] + rotmat[1][2] * v4dir[2],
             rotmat[2][0] * v4dir[0] + rotmat[2][1] * v4dir[1] + rotmat[2][2] * v4dir[2],

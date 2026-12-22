@@ -408,6 +408,7 @@ fn dispatch(worker: &mut WorkerVm, msg: HostToVm) -> (Vec<VmToHost>, Vec<u8>) {
             Some(LuaTalk::Resize(w, h))
         }
         HostToVm::Drop(s) => Some(LuaTalk::Drop(s)),
+        HostToVm::Text(s) => Some(LuaTalk::Text(s)),
         HostToVm::Doze(now) => Some(LuaTalk::Doze(now)),
         HostToVm::Close => Some(LuaTalk::Close),
         HostToVm::Swap { name, old, new } => {

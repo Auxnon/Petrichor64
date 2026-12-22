@@ -133,6 +133,7 @@ pub async fn pack_folder(dir: &str, out: Option<&str>, loggy: &mut Loggy) -> Res
 /// layout the unpacker reads and what a person expects on unzipping. An app
 /// with no `icon.png` gets the engine's own.
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "studio"), allow(dead_code))]
 pub fn export_app(dir: &Path, zip: bool, loggy: &mut Loggy) -> Result<PathBuf, P64Error> {
     let dir = dir.to_path_buf();
     let asset_items = get_asset_items(&dir, loggy)?;
@@ -285,7 +286,7 @@ pub async fn unpack(
         _ => {}
     }
     #[cfg(feature = "headed")]
-    parse_assets(
+    let _ = parse_assets(
         tex_manager,
         model_manager,
         world,
@@ -363,7 +364,7 @@ where
     let l = buffer.lines();
     let reg = Regex::new(r"[0-9]+").unwrap();
     let mut i = 0;
-    l.take_while(|l| {
+    let _ = l.take_while(|l| {
         i += 1;
         if i > 5 {
             false
@@ -382,7 +383,7 @@ where
         }
     });
     let header = parse_chip_header(buffer);
-    lua_master.async_load(name, buffer);
+    let _ = lua_master.async_load(name, buffer);
     (ver, header)
 }
 
@@ -819,7 +820,7 @@ end",
     .unwrap();
 
     if let Some(mapper) = command_map {
-        fs::write(scripts.join("ignore.lua"), make_codex_file(mapper));
+        let _ = fs::write(scripts.join("ignore.lua"), make_codex_file(mapper));
     }
 
     simple_square(16, assets.join("example.png"), loggy);
@@ -843,10 +844,15 @@ pub fn get_asset_items(
                 .collect();
             Ok(assets_dir)
         }
+        // An app that builds everything in Lua needs no assets folder.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            loggy.log(LogType::Config, "no assets directory");
+            Ok(vec![])
+        }
         Err(e) => {
             loggy.log(
                 LogType::ConfigError,
-                &format!("assets directory cannot be located: {}", e),
+                &format!("assets directory cannot be read: {}", e),
             );
             Err(P64Error::MissingAssets)
         }
@@ -1072,7 +1078,7 @@ pub fn walk_files<'a>(
     }
 
     #[cfg(feature = "headed")]
-    parse_assets(
+    let _ = parse_assets(
         tex_manager,
         model_manager,
         world,
@@ -1168,7 +1174,7 @@ fn parse_assets<'a>(
     loggy: &mut Loggy,
     debug: bool,
 ) -> Result<(), P64Error> {
-    use std::collections::hash_map::Entry;
+    
 
     loggy.log(
         LogType::Config,
@@ -1364,7 +1370,7 @@ pub fn open_dir(s: &str) {
 }
 pub fn open_dir_from_path(p: &Path) {
     use std::process::Command;
-    Command::new("open").arg(p).spawn();
+    let _ = Command::new("open").arg(p).spawn();
 }
 
 pub fn get_logo() -> Vec<u8> {
@@ -1601,7 +1607,7 @@ function clr(...) end
 
 
 ";
-    for (name, (desc, examp)) in command_map {
+    for (_name, (desc, examp)) in command_map {
         s += &format!("-- {}\n{}\n\n\n", desc.trim(), examp.trim());
     }
     s
