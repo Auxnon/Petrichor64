@@ -37,8 +37,7 @@ chip_ent = nil
 mon_ent = nil
 
 function main()
-	sky:fill("134")
-	attr { title = "Rig" }
+	attr { title = "Rig", crisp = true }
 	mod("rig_box", { t = { "swatch", "swatch", "swatch", "swatch", "swatch", "swatch" } })
 	chip_ent = make("rig_box", -1.4, 0, 0)
 	mon_ent = make("rig_box", 1.4, 0, 0)
@@ -94,10 +93,10 @@ function loop()
 	-- A slow spin keeps the affine warp/wobble visibly moving rather than a
 	-- static frame, which is easy to mistake for a still image.
 	if chip_ent ~= nil then
-		chip_ent.rot_z = chip_ent.rot_z + 0.01
+		chip_ent.rz = chip_ent.rz + 0.01
 	end
 	if mon_ent ~= nil then
-		mon_ent.rot_z = mon_ent.rot_z + 0.01
+		mon_ent.rz = mon_ent.rz + 0.01
 	end
 
 	hud()
@@ -105,14 +104,16 @@ end
 
 function hud()
 	clr()
-	rect(0, 0, 320, 22, "223")
+	rect(0, 0, gui.w, 22, "223")
 	text("RIG  chip " .. CHIPS[chip_i].name .. "  monitor " .. MONITORS[mon_i].name, 2, 2, C_HUD)
 	text(CHIPS[chip_i].desc, 2, 12, C_DIM)
 
-	rect(0, 220, 320, 20, "223")
-	text(MONITORS[mon_i].desc, 2, 222, C_DIM)
-	text("left/right chip  up/down monitor  jlik orbit  -/= zoom", 2, 231, C_DIM)
+	rect(0, gui.h - 20, gui.w, 20, "223")
+	text(MONITORS[mon_i].desc, 2, gui.h - 18, C_DIM)
+	text("left/right chip  up/down monitor  jlik orbit  -/= zoom", 2, gui.h - 9, C_DIM)
 end
 
+-- also on every resize, which hands back an empty sky
 function draw()
+	sky:fill("134")
 end

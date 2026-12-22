@@ -54,7 +54,7 @@ function loop()
         --     -- p.ent:destroy()
         -- end
     else
-        current_message = current_message .. cin()
+        current_message = current_message .. cin(true)
     end
 
     local r = servy:recv()

@@ -1507,6 +1507,7 @@ pub fn make_codex_file<'a>(
 ---@field gui_px number one gui pixel is this many logical (CSS, dp) pixels: a bigger window, a finer gui, never coarser than 320x240; 0 (default) keeps 320x240
 ---@field crisp boolean gui pixels cover a whole number of window pixels, all the same size; the last row and column may be cut short (the app's, an overlay can't set it)
 ---@field gui_scale number read only: window pixels a gui pixel
+---@field cell integer read only: window pixels a cell of the CRT, 1 with it off
 ---@field modernize boolean must be false or 0 for the remainder to work
 ---@field dark number
 ---@field glitch number[]

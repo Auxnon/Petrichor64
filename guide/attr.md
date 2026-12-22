@@ -63,6 +63,9 @@ Called with no table, `attr()` returns what the engine knows about the screen:
 - `gui_scale`: number - window pixels a gui pixel, a whole number with `crisp`.
   The gui pixel under the pointer is `flr(mus().x * s.w / s.gui_scale)`; with
   `crisp`, `mus().x * gui.w` can be a pixel out near the right edge
+- `cell`: integer - window pixels a cell of the CRT, before it bends; 1 with the
+  CRT off. An entity's `crisp` is rounded to a whole number of these, so to
+  know the size a crisp sprite comes out, pick a multiple of it
 - `form`: string - `"desk"`, `"phone"` or `"tablet"`. A phone is a touch
   screen whose short side is under 600 logical pixels. With `aspect` (under 1
   is portrait) and `inset` it is enough to lay a screen out for a hand

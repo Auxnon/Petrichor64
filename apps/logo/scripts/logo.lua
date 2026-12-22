@@ -1,5 +1,5 @@
-attr { fog = 200. }
-sky:fill("333")
+attr { fog = 200., crisp = true }
+SKY = "333"
 -- pixel(0, 0, "F00")
 -- pixel(320, 280, "0F0")
 floors = {}
@@ -133,6 +133,8 @@ function main()
 end
 
 function draw()
+    -- a resize hands back an empty sky
+    sky:fill(SKY)
     gui:clr()
     local t1 = "Drag and drop game file"
     local t2 = "` opens console, type 'help'"
@@ -181,7 +183,8 @@ function drop()
 end
 
 function make_title()
-    sky:fill("FFF")
+    SKY = "FFF"
+    sky:fill(SKY)
     floor()
     make_rain()
     local h = 4

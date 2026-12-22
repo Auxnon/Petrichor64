@@ -130,10 +130,6 @@ function mid_of(v, lo, hi)
 	return v < lo and lo or (v > hi and hi or v)
 end
 
-function max_of(a, b)
-	return a > b and a or b
-end
-
 function flip(k)
 	V[k] = not V[k]
 	apply()
@@ -243,8 +239,7 @@ function panel()
 	if hit then
 		step_res(1)
 	end
-	-- as the engine picks them: the nearest whole number of window pixels
-	local cell = max_of(1, flr(UI.s.w / RES[V.res] + 0.5))
+	local cell = UI.s.cell
 	gui:text(flr((UI.s.w + cell - 1) / cell) .. "X" .. cell .. "PX", nx + 3, y + 36, "fff")
 	local px = UI.s.gui_scale
 	px = px == flr(px) and flr(px) or flr(px * 100) / 100

@@ -37,7 +37,7 @@ function spawn_npcs(n)
 end
 
 function main()
-	sky:fill("79C")
+	attr { crisp = true }
 	build_world()
 	player = Player.new(0.0, 0.0, 1.0)
 	spawn_npcs(NPC_COUNT)
@@ -66,4 +66,7 @@ function loop()
 	gui:text("wasd/dpad move  space/south jump", 0.02, 0.94, "DEF")
 end
 
-function draw() end
+-- also on every resize, which hands back an empty sky
+function draw()
+	sky:fill("79C")
+end

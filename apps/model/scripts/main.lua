@@ -58,8 +58,7 @@ grid_ent = nil
 
 function main()
 	cursor = vec3(0, 0, 0)
-	sky:fill("012")
-	attr { title = "Chisel" }
+	attr { title = "Chisel", crisp = true }
 	build_grid()
 	build_cursor()
 	say("place a point with space")
@@ -374,7 +373,7 @@ end
 
 function hud()
 	clr()
-	rect(0, 0, 320, 10, "223")
+	rect(0, 0, gui.w, 10, "223")
 	local head = "CHISEL  pts " .. #pts
 	head = head .. "  faces " .. #faces
 	text(head, 2, 1, C_HUD)
@@ -389,14 +388,16 @@ function hud()
 	local sel = "selected " .. #recent
 	text(sel, 2, 22, C_DIM)
 
-	rect(0, 220, 320, 20, "223")
-	text("space place  enter face  e extrude  s save", 2, 222, C_DIM)
-	text("arrows move  pgup/dn layer  jlik orbit", 2, 231, C_DIM)
+	rect(0, gui.h - 20, gui.w, 20, "223")
+	text("space place  enter face  e extrude  s save", 2, gui.h - 18, C_DIM)
+	text("arrows move  pgup/dn layer  jlik orbit", 2, gui.h - 9, C_DIM)
 
 	if msg_left > 0 then
 		text(mode_msg, 2, 32, C_OK)
 	end
 end
 
+-- also on every resize, which hands back an empty sky
 function draw()
+	sky:fill("012")
 end

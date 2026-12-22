@@ -527,7 +527,7 @@ end
 -- ---------------------------------------------------------------------------
 
 function main()
-	sky:fill("123")
+	attr { crisp = true }
 	build_tray()
 	cout("FRESCO - drag to paint. tray at the bottom; keys 1-8 / q w e r / [ ] / s l c")
 end
@@ -588,4 +588,7 @@ function loop()
 	draw_tray(m)
 end
 
-function draw() end
+-- also on every resize, which hands back an empty sky
+function draw()
+	sky:fill("123")
+end

@@ -2,8 +2,10 @@
 
 - **Pixels that line up.** `attr{crisp=true}` makes every gui pixel a whole number of window pixels: the gui used to stretch to the window, so some of its columns and rows came out wider than others. `ent.crisp = n` does the same for a sprite in the scene, each texel n window pixels square, drawn over the finished frame rather than through the scene's own resolution; `app.pick` and `hit.pick` hit the texel that is on screen. Both are off by default. `attr().gui_scale` is the window pixels a gui pixel. See `guide/attr.md` and `guide/entity.md`
 - **Crisp works with the CRT on.** The tube's cells are now a whole number of window pixels (the nearest to `resolution` across) before it bends them, and crisp gui pixels and sprite texels are whole cells, so they curve and scanline evenly with the picture. The CRT reads the middle of each cell rather than the line between two, so its picture is a little cleaner, and the number of cells can differ slightly from `resolution`
+- `attr().cell`: the window pixels each of the CRT's cells covers, 1 with it off
 - With the CRT on, `mus()`, `touches()` and clicks follow the tube's curve: near a corner they used to land beside what was under the pointer
 - Debug apps, run from the repo and in no build: `chor debug/monitor` (the CRT, with a warp slider and a crisp switch), `debug/light`, `debug/chip`, `debug/sound` and `debug/input`
+- The tools and the apps in `apps/` use the new pieces: whole-pixel guis where they own the screen (the boot screen too), pointers exact over a crisp gui or a CRT, and names and source typed in the person's own keyboard layout. `?` opens the model editor's help
 - `btn` and `abtn` see the bumpers, triggers (0 to 1 as they're squeezed), stick clicks and select, which were documented but never arrived
 - `key("backspace")` and `key("delete")` work, as well as `back` and `del`
 - `chip('r43')` shows its scene again: its fog hid everything past four tiles, and now starts at about sixty

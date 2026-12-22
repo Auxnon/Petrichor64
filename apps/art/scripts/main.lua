@@ -547,7 +547,7 @@ end
 -- ---------------------------------------------------------------------------
 
 function main()
-	sky:fill("456")
+	attr { crisp = true }
 	cout("ART - drag the far plane to paint. floating cubes up close pick colour/brush.")
 	cout("keys: 1-4 colour, f/d brush, [ ] size, s l c")
 end
@@ -627,4 +627,7 @@ function loop()
 	gui:text(COLOR_NAME[color_i] .. " / " .. KIND_NAME[cur_kind()] .. " / " .. tostring(cur_size()), 0.02, 0.94, "FFF")
 end
 
-function draw() end
+-- also on every resize, which hands back an empty sky
+function draw()
+	sky:fill("456")
+end

@@ -70,49 +70,20 @@ msg_left = 0
 blink = 0
 redraw = true
 
-SHIFT = {}
-
-function init_shift()
-	-- cin() reports unshifted characters only, so the shifted row is ours to map.
-	SHIFT["1"] = "!"
-	SHIFT["2"] = "@"
-	SHIFT["3"] = "#"
-	SHIFT["4"] = "$"
-	SHIFT["5"] = "%"
-	SHIFT["6"] = "^"
-	SHIFT["7"] = "&"
-	SHIFT["8"] = "*"
-	SHIFT["9"] = "("
-	SHIFT["0"] = ")"
-	SHIFT["-"] = "_"
-	SHIFT["="] = "+"
-	SHIFT["["] = "{"
-	SHIFT["]"] = "}"
-	SHIFT["\\"] = "|"
-	SHIFT[";"] = ":"
-	SHIFT["'"] = "\""
-	SHIFT[","] = "<"
-	SHIFT["."] = ">"
-	SHIFT["/"] = "?"
-	SHIFT["`"] = "~"
-end
-
-function shift_str(s)
+-- Only what the font draws and the cursor can step over: a line is edited a
+-- byte at a time, so half an accented letter could be left behind.
+function plain(s)
 	local out = ""
 	for i = 1, #s do
-		local c = s:sub(i, i)
-		local m = SHIFT[c]
-		if m == nil then
-			out = out .. c:upper()
-		else
-			out = out .. m
+		local b = s:byte(i)
+		if b ~= nil and b >= 32 and b < 127 then
+			out = out .. s:sub(i, i)
 		end
 	end
 	return out
 end
 
 function main()
-	init_shift()
 	load_files()
 	cout("edit overlay up: up/down + enter to open, ctrl+s saves and reloads")
 end
@@ -405,11 +376,8 @@ function edit_input()
 	-- left and right onto one slot each. "win" is Cmd on macOS, so both the
 	-- desktop and mac chords work.
 	local ctrl = key("ctrl") or key("win")
-	local shift = key("shift")
 
 	if ctrl then
-		-- cin() reports the character whether or not ctrl is down, so chorded keys
-		-- have to be handled before typing or ctrl+s would also insert an "s".
 		if key("s", true) then
 			save()
 		end
@@ -469,11 +437,8 @@ function edit_input()
 		insert("\t")
 	end
 
-	local typed = cin()
+	local typed = plain(cin(true))
 	if #typed > 0 then
-		if shift then
-			typed = shift_str(typed)
-		end
 		insert(typed)
 	end
 

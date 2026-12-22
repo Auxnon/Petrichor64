@@ -16,7 +16,7 @@ function loop()
     if test then
         example.x = example.x + rnd() * 0.1 - 0.05
         example.z = example.z + rnd() * 0.1 - 0.05
-        local t = cin()
+        local t = cin(true)
         if t then
             message = message .. t
         end

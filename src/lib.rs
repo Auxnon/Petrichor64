@@ -4502,7 +4502,7 @@ impl Core {
                             (self.gfx.size.width, self.gfx.size.height),
                             (self.gui.size[0], self.gui.size[1]),
                         )
-                        .with_gui_scale(self.gui_scale()[0])
+                        .with_gui_scale(self.gui_scale()[0], self.gfx.cell())
                         .with_inset(self.global.safe_inset)
                         .with_display(self.gfx.scale as f32, self.form());
                     #[cfg(not(feature = "headed"))]

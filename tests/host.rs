@@ -1970,7 +1970,7 @@ end
 function at(x, y)
     local h = hit.pick(x, y)
     local s = attr()
-    host.send("at " .. tostring(h and h.u) .. " gui " .. gui.w .. "x" .. gui.h .. " " .. s.gui_scale)
+    host.send("at " .. tostring(h and h.u) .. " gui " .. gui.w .. "x" .. gui.h .. " " .. s.cell)
 end
 function where()
     local m = mus()
