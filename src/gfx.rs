@@ -66,6 +66,8 @@ pub struct Gfx<'w> {
     /// squeezed through the scene's internal resolution. The CRT monitor still
     /// draws it in the scene, so it curves and scanlines with everything else.
     pub gui_overlay_pipeline: wgpu::RenderPipeline,
+    /// Whole-pixel sprites onto the finished frame (crisp.rs).
+    pub crisp_pipeline: wgpu::RenderPipeline,
     /// The `crt_resolution` that `render_size` was last derived from.
     render_res: f32,
     /// The atlas's (mag, min) nearest filtering as `set_filter_mode` last set
@@ -861,6 +863,36 @@ impl<'w> Gfx<'w> {
             ..Default::default()
         });
 
+        let crisp_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            cache: None,
+            label: Some("Crisp Sprite Pipeline"),
+            layout: Some(&sky_pipeline_layout),
+            vertex: wgpu::VertexState {
+                compilation_options: Default::default(),
+                module: &shader,
+                entry_point: Some("crisp_vs_main"),
+                buffers: &[Some(crate::crisp::Quad::desc())],
+            },
+            fragment: Some(wgpu::FragmentState {
+                compilation_options: Default::default(),
+                module: &shader,
+                entry_point: Some("crisp_fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            // drawn in the post pass, which has no depth attachment
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+        });
+
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             cache: None,
             label: Some("Sky Pipeline"),
@@ -929,6 +961,7 @@ impl<'w> Gfx<'w> {
                 filter: None,
                 submitted: std::cell::Cell::new(false),
                 gui_overlay_pipeline,
+                crisp_pipeline,
                 depth_texture: depth.1,
                 uniform_buf,
                 uniform_alignment,
@@ -961,6 +994,29 @@ impl<'w> Gfx<'w> {
     /// The gui raster's size for a window of `new_size` physical pixels at
     /// `scale` physical pixels a logical one.
     pub fn compute_gui_size(
+        gui_params: &GuiParams,
+        new_size: PhysicalSize<u32>,
+        scale: f64,
+    ) -> (u32, u32) {
+        let size = Self::stretched_gui_size(gui_params, new_size, scale);
+        if gui_params.crisp {
+            Self::crisp_gui_size(size, new_size)
+        } else {
+            size
+        }
+    }
+
+    /// The raster at the largest whole number of window pixels a gui pixel
+    /// that still gives at least `size`, rounded up: its last column and row
+    /// may hang off the right and bottom edges, cut short there, so that no
+    /// other pixel has to be uneven. `Core::gui_scale` finds the number again.
+    fn crisp_gui_size(size: (u32, u32), window: PhysicalSize<u32>) -> (u32, u32) {
+        let (w, h) = (window.width.max(1), window.height.max(1));
+        let n = (w / size.0.max(1)).min(h / size.1.max(1)).max(1);
+        (w.div_ceil(n), h.div_ceil(n))
+    }
+
+    fn stretched_gui_size(
         gui_params: &GuiParams,
         new_size: PhysicalSize<u32>,
         scale: f64,
@@ -1486,6 +1542,28 @@ fn main_shader_source(backend: wgpu::Backend) -> std::borrow::Cow<'static, str> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crisp_gui_pixel_is_a_whole_number_of_window_pixels() {
+        let mut p = GuiParams::new();
+        let size = |p: &GuiParams, w, h| Gfx::compute_gui_size(p, PhysicalSize::new(w, h), 1.);
+        // stretched: 1244 / 390 is 3.19 pixels, some 3 wide and some 4
+        assert_eq!(size(&p, 1244, 764), (390, 240));
+        p.crisp = true;
+        assert_eq!(size(&p, 1244, 764), (415, 255));
+        for (w, h) in [(1244, 764), (1920, 1080), (720, 1561), (1000, 333), (200, 100)] {
+            let g = size(&p, w, h);
+            let n = w.div_ceil(g.0);
+            // covers the window, and hangs off it by less than one gui pixel
+            assert!(g.0 * n >= w && g.0 * n - w < n, "{w}x{h}: {g:?}");
+            assert!(g.1 * n >= h && g.1 * n - h < n, "{w}x{h}: {g:?}");
+        }
+        // an exact fit has nothing hanging off
+        assert_eq!(size(&p, 1280, 960), (320, 240));
+        // with gui_px it's the finer gui that is evened out
+        p.px = 2.;
+        assert_eq!(size(&p, 1244, 764), (622, 382));
+    }
 
     #[test]
     fn the_scene_renders_crt_resolution_wide_at_the_windows_aspect() {

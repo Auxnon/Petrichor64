@@ -281,7 +281,31 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
         0.,
     ];
     let light_view_proj_mat: [[f32; 4]; 4] = lvp.unwrap_or(Mat4::ZERO).to_cols_array_2d();
-    let chip: [f32; 4] = [if core.global.chip == 1 { 1. } else { 0. }, 0., 0., 0.];
+    let shown = core.gui_shown();
+    let crisp_on = crate::crisp::on(core);
+    let chip: [f32; 4] = [
+        if core.global.chip == 1 { 1. } else { 0. },
+        shown[0],
+        shown[1],
+        if crisp_on { 1. } else { 0. },
+    ];
+    // sprites drawn in whole window pixels, after the scene is stretched
+    let crisp = if crisp_on && draw_gui {
+        let order = draw_order.iter().chain(front_order.iter()).copied();
+        crate::crisp::quads(core, order, mx_persp * mx_view)
+    } else {
+        Vec::new()
+    };
+    let crisp_buffer = (!crisp.is_empty()).then(|| {
+        wgpu::util::DeviceExt::create_buffer_init(
+            &gfx.device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("Crisp Sprites"),
+                contents: bytemuck::cast_slice(&crisp),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        )
+    });
 
     let size1 = bytemuck::cast_slice(mx_view_ref);
     let size2 = bytemuck::cast_slice(mx_persp_ref);
@@ -624,6 +648,12 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
             post_pass.set_pipeline(&gfx.post.post_pipeline);
             post_pass.set_bind_group(0, &gfx.post.post_bind_group, &[]);
             post_pass.draw(0..4, 0..1);
+        }
+        if let Some(b) = crisp_buffer.as_ref() {
+            post_pass.set_pipeline(&gfx.crisp_pipeline);
+            post_pass.set_bind_group(0, &gfx.main_bind_group, &[]);
+            post_pass.set_vertex_buffer(0, b.slice(..));
+            post_pass.draw(0..4, 0..crisp.len() as u32);
         }
         if gui_on_top && draw_gui {
             post_pass.set_pipeline(&gfx.gui_overlay_pipeline);

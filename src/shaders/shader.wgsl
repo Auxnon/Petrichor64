@@ -21,7 +21,7 @@ struct VertexOutput {
 	// effects.z: the entity's `dither` (guide/entity.md): shade bands, and the
 	// fraction times 64 its cell size in pixels.
 	@location(10) @interpolate(flat) dither: f32,
-	// The entity's headlamp ambient (x, 0 off) and 1 - door (y), as
+	// The entity's headlamp ambient (x, 0 off), 1 - door (y) and crisp (z), as
 	// InstanceInput.look.
 	@location(11) @interpolate(flat) look: vec4<f32>,
 };
@@ -59,6 +59,8 @@ struct Globals {
 	light_view_proj: mat4x4<f32>,
 	shadow_on: vec4<f32>,
 	// Chip-owned render state: x = 3-point texture filtering (R43).
+	// yz = the share of the gui raster the window shows (Core::gui_shown),
+	// w = 1 when crisp sprites are drawn apart (crisp.rs).
 	chip: vec4<f32>,
 };
 
@@ -169,6 +171,10 @@ fn shadow_vs_main(
 		instance.model_matrix_2,
 		instance.model_matrix_3,
 	);
+	// a crisp sprite (crisp.rs) is on the screen, not in the scene
+	if (instance.look.z > 0. && globals.chip.w > 0.5) {
+		return vec4<f32>(0., 0., 2., 1.);
+	}
 	let world_pos = w * vec4<f32>(position);
 	return globals.light_view_proj * world_pos;
 }
@@ -289,6 +295,12 @@ fn vs_common(
 		out.proj_position=globals.proj_mat*(globals.view_mat*world_pos);
 	}
 	let uv_mod=instance.uv_mod;
+
+	// A crisp sprite is drawn later, onto the finished frame: here every corner
+	// goes to one point past the far plane.
+	if (bb > 0. && instance.look.z > 0. && globals.chip.w > 0.5) {
+		out.proj_position = vec4<f32>(0., 0., 2., 1.);
+	}
 
 	let vpos:vec4<f32>=out.proj_position;
 	out.vpos=vec4<f32>((world_pos.x),(world_pos.y),(world_pos.z+globals.adjustments[0][0]),world_pos.w);
@@ -524,7 +536,9 @@ fn gui_fs_main(in: GuiFrag) ->  @location(0) vec4<f32> {
 	let aspect=in.screen.z/in.screen.w;
 	let f=1.;//min(in.screen.x,in.screen.y);
 
-	let p =in.uv;
+	// all of the raster, or with attr{crisp} the part inside the window, so
+	// each of its pixels covers whole window pixels
+	let p =in.uv*globals.chip.yz;
 	let system=textureSample(t_diffuse, s_diffuse, p);
 	let primary=textureSample(primary, s_diffuse, p);
 	let secondary=textureSample(secondary, s_diffuse, p);
@@ -542,6 +556,41 @@ fn gui_fs_main(in: GuiFrag) ->  @location(0) vec4<f32> {
 	}
 	
    return f_color;//vec4<f32>(in.pos.x/in.screen.x, in.pos.y/in.screen.y, 0., 1.0);
+}
+
+// Crisp sprites (crisp.rs): rects in window pixels, already whole.
+struct CrispFrag {
+	@builtin(position) pos: vec4<f32>,
+	@location(0) uv: vec2<f32>,
+	@location(1) @interpolate(flat) tint: vec4<f32>,
+};
+
+@vertex
+fn crisp_vs_main(
+	@builtin(vertex_index) i: u32,
+	@location(0) rect: vec4<f32>,
+	@location(1) uv_mod: vec4<f32>,
+	@location(2) tint: vec4<f32>
+) -> CrispFrag {
+	let corner = vec2<f32>(f32(i & 1u), f32(i >> 1u));
+	let window = vec2<f32>(globals.adjustments[0][1], globals.adjustments[0][2]);
+	let p = (rect.xy + corner * rect.zw) / window;
+	var out: CrispFrag;
+	out.pos = vec4<f32>(p.x * 2. - 1., 1. - p.y * 2., 0., 1.);
+	out.uv = uv_mod.xy + corner * uv_mod.zw;
+	out.tint = tint;
+	return out;
+}
+
+@fragment
+fn crisp_fs_main(in: CrispFrag) -> @location(0) vec4<f32> {
+	// the texel itself, whatever filter the chip has the sampler on
+	let size = vec2<i32>(textureDimensions(t_diffuse));
+	let c = atlas_texel(vec2<i32>(floor(in.uv * vec2<f32>(size))), size);
+	if (c.a < 0.1) {
+		discard;
+	}
+	return vec4<f32>(c.rgb * in.tint.rgb, c.a);
 }
 
 @vertex

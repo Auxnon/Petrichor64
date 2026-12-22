@@ -712,6 +712,36 @@ impl<'core> Core {
         }
     }
 
+    /// Window pixels a gui pixel, across and down. With `attr{crisp=true}` a
+    /// whole number (`Gfx::crisp_gui_size`), the same both ways.
+    #[cfg(feature = "headed")]
+    pub fn gui_scale(&self) -> [f32; 2] {
+        let win = [self.gfx.size.width.max(1), self.gfx.size.height.max(1)];
+        let gui = [self.gui.size[0].max(1), self.gui.size[1].max(1)];
+        if self.global.gui_params.crisp {
+            [
+                win[0].div_ceil(gui[0]) as f32,
+                win[1].div_ceil(gui[1]) as f32,
+            ]
+        } else {
+            [
+                win[0] as f32 / gui[0] as f32,
+                win[1] as f32 / gui[1] as f32,
+            ]
+        }
+    }
+
+    /// How much of the gui raster the window shows, across and down: all of
+    /// it, but for the part of a pixel a crisp one hangs off the edges.
+    #[cfg(feature = "headed")]
+    pub fn gui_shown(&self) -> [f32; 2] {
+        let s = self.gui_scale();
+        [
+            self.gfx.size.width.max(1) as f32 / (self.gui.size[0].max(1) as f32 * s[0]),
+            self.gfx.size.height.max(1) as f32 / (self.gui.size[1].max(1) as f32 * s[1]),
+        ]
+    }
+
     /// Which bundle `id` is allowed to edit, and the directory it lives in — `None`
     /// unless `id` is an overlay the *engine* marked, and there's a real app under it.
     ///

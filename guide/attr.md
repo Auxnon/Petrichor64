@@ -28,6 +28,7 @@ Tweak monitor properties, lock mouse, disable console, etc. If there's a global 
 - mouse_grab: boolean - First person style mouse grab, ungrabs while console is open
 - size: integer[] - Integer array. Force the window to a certain size, this is logically based and not physically
 - gui_px: number - one gui pixel is this many logical pixels (CSS pixels on the web, dp on Android), so a bigger window gets a finer gui (`gui.w`, `gui.h` follow); never coarser than the default 320x240. 0, the default, keeps 320x240 at any window size
+- crisp: boolean - make every gui pixel the same size. The gui is normally stretched to fit the window, so where the two don't divide evenly some of its pixels come out a window pixel wider or taller than their neighbours. With `crisp` a gui pixel is the largest whole number of window pixels that still leaves at least the size it would have had, and what doesn't divide is cut off the last column and row. `gui.w` and `gui.h` grow a little to suit (a 1244x764 window: 415x255 rather than 390x240), so lay out from them. The app's to set; from an overlay it does nothing. Off by default, and back off when another app loads. For a sprite in the 3D scene see `crisp` in [entity](#entity)
 
 **Misc**
 
@@ -59,6 +60,9 @@ Called with no table, `attr()` returns what the engine knows about the screen:
 - `os`: string, `hz`: number
 - `scale`: number - physical pixels a logical one (a dp on Android): `w / scale`
   is the window's width in logical pixels, the measure of how big things look
+- `gui_scale`: number - window pixels a gui pixel, a whole number with `crisp`.
+  The gui pixel under the pointer is `flr(mus().x * s.w / s.gui_scale)`; with
+  `crisp`, `mus().x * gui.w` can be a pixel out near the right edge
 - `form`: string - `"desk"`, `"phone"` or `"tablet"`. A phone is a touch
   screen whose short side is under 600 logical pixels. With `aspect` (under 1
   is portrait) and `inset` it is enough to lay a screen out for a hand

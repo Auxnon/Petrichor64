@@ -83,6 +83,11 @@ pub struct LuaEnt {
     /// shows through. 1 (the default) is solid. See guide/entity.md.
     #[serde(default = "solid")]
     pub door: f64,
+    /// For a sprite: draw each texel exactly this many window pixels square,
+    /// on the pixel grid, over the finished scene (crisp.rs); 0 (the default)
+    /// is off. See guide/entity.md.
+    #[serde(default)]
+    pub crisp: f64,
     /// This entity's own tile grid, if it has one — set by calling `tile`/
     /// `ent:tile(...)` on a grid-less entity, which lazily creates one (see
     /// `TileGrid`, `guide/entity.md`). `Box` keeps this off the common
@@ -605,6 +610,13 @@ impl UserData for LuaEnt {
         fields.add_field_method_get("door", |_, _, this| Ok(this.door));
         fields.add_field_method_set("door", |_, _, this, d: f64| Ok(this.door = d.clamp(0., 1.)));
 
+        // Whole pixels only: anything on is at least one.
+        fields.add_field_method_get("crisp", |_, _, this| Ok(this.crisp));
+        fields.add_field_method_set("crisp", |_, _, this, n: f64| {
+            this.crisp = if n > 0. { n.round().max(1.) } else { 0. };
+            Ok(())
+        });
+
         fields.add_field_method_set("scale", |_, _, this, scale: f64| Ok(this.scale = scale));
 
         fields.add_field_method_get("id", |_, _, this| Ok(this.id));
@@ -717,6 +729,7 @@ impl LuaEnt {
             dither: 0.,
             headlamp: 0.,
             door: 1.,
+            crisp: 0.,
             grid: None,
             skel: None,
             bone: String::new(),
@@ -829,6 +842,7 @@ impl Clone for LuaEnt {
             dither: self.dither,
             headlamp: self.headlamp,
             door: self.door,
+            crisp: self.crisp,
             // Deep clone, same as everything else here — cheap when None
             // (the common case), and grids are expected to be moving-
             // platform-sized (small, sparse), not world-sized, so this

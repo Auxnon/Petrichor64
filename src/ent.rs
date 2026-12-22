@@ -17,7 +17,8 @@ pub struct EntityUniforms {
     pub color: [f32; 4],
     pub effects: [f32; 4],
     pub model: [[f32; 4]; 4],
-    /// x: `headlamp` (its own ambient, 0 off), y: 1 - `door` (0 solid).
+    /// x: `headlamp` (its own ambient, 0 off), y: 1 - `door` (0 solid),
+    /// z: `crisp` (window pixels a texel, 0 off).
     pub look: [f32; 4],
 }
 
@@ -271,7 +272,7 @@ impl<'lua> Ent {
             uv_mod,
             effects,
             model: model.to_cols_array_2d(),
-            look: [lua.headlamp as f32, 1. - lua.door as f32, 0., 0.],
+            look: [lua.headlamp as f32, 1. - lua.door as f32, lua.crisp as f32, 0.],
         }
     }
 

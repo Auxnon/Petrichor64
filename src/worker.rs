@@ -90,6 +90,7 @@ struct EntLook {
     dither: f64,
     headlamp: f64,
     door: f64,
+    crisp: f64,
 }
 
 impl EntLook {
@@ -110,6 +111,7 @@ impl EntLook {
             dither: l.dither,
             headlamp: l.headlamp,
             door: l.door,
+            crisp: l.crisp,
         }
     }
 }

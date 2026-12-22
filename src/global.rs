@@ -413,6 +413,9 @@ pub struct GuiParams {
     /// so a big window gets a finer gui; never coarser than `resolution`.
     /// 0 is off: the gui is `resolution` at any window size.
     pub px: f32,
+    /// `attr{crisp=}`: a gui pixel is a whole number of window pixels
+    /// (`Gfx::crisp_gui_size`).
+    pub crisp: bool,
 }
 impl GuiParams {
     pub fn new() -> GuiParams {
@@ -422,6 +425,7 @@ impl GuiParams {
             layout: (0, -1),
             scaling: false,
             px: 0.,
+            crisp: false,
         }
     }
 }

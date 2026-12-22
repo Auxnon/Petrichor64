@@ -192,6 +192,19 @@ slots, since a mesh's uvs are baked in. An overlay driving the view keeps its
 camera (`soft_reset`). So an open overlay's 3D lives through the app's
 reload untouched; don't reintroduce a global model or atlas reset there.
 
+## Whole pixels (`src/crisp.rs`, `attr{crisp}`)
+
+Two separate things. `attr{crisp=true}` sizes the gui raster to
+`ceil(window / n)` for a whole n (`Gfx::crisp_gui_size`) and `gui_fs_main`
+shows only the part inside the window (`Core::gui_shown`, in `chip.yz`), so a
+0..1 pointer position times the gui's size must also be scaled by `gui_shown`.
+It is the app's alone: the raster is shared with its overlays.
+
+`ent.crisp` sprites (`look.z`) are left out of the scene (`vs_common` throws
+them past the far plane while `chip.w` is set) and drawn in the post pass from
+`crisp::quads`, before the gui. `crisp::rect` is the one place their rectangle
+is worked out: `pick.rs` uses it too. With the CRT on they are ordinary sprites.
+
 ## Overlays hand over and borrow resolution (`app.tool`, `Core::overlay_res`)
 
 `app.tool(name, asset)` (`command::open_tool`) finds a tool by name

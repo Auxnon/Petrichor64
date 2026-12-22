@@ -1764,3 +1764,185 @@ fn a_tools_key_puts_it_to_sleep_and_only_one_shows() {
     assert!(!red(px), "the editor again, got {px:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+const CRISP_CART: &str = r#"
+function main()
+    -- eight columns, each its own red
+    local im = img(8, 8)
+    for x = 0, 7 do
+        im:rect(x, 0, 1, 8, { 20 + x * 30, 0, 255 })
+    end
+    tex("bars", im)
+    sky:fill("0f0")
+    cam { pos = { 0, -6, 0.5 }, rot = { pi / 2, 0 } }
+    -- a wall in front of it: crisp sprites are drawn over the scene
+    W = make("example", 0, -2, 0.5)
+    E = make("bars", 0.13, 0, 0.57)
+    E.crisp = 5
+    host.send("crisp " .. tostring(E.crisp))
+end
+function draw(w, h)
+    sky:fill("0f0")
+end
+function on()
+    attr { crisp = true }
+end
+function at(x, y)
+    local h = hit.pick(x, y)
+    local m = "nil"
+    if h ~= nil then
+        m = tostring(h.id == E.id) .. " " .. tostring(h.u) .. "," .. tostring(h.v)
+    end
+    local s = attr()
+    host.send("at " .. m)
+    host.send("gui " .. tostring(gui.w) .. "x" .. tostring(gui.h) .. " " .. tostring(s.gui_scale))
+end
+function loop()
+    clr()
+    for x = 0, gui.w - 1, 2 do
+        gui:pixel(x, 2, "fff")
+    end
+end
+"#;
+
+/// One row of an instance's texture.
+fn row_at(gpu: &HostGpu, inst: &Instance, y: u32) -> Vec<[u8; 4]> {
+    let texture = inst.texture().texture();
+    let width = texture.width();
+    let size = (width as u64 * 4).next_multiple_of(256);
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d { x: 0, y, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size as u32),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+    gpu.queue.submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    let data = slice.get_mapped_range().expect("mapped");
+    data.chunks_exact(4)
+        .take(width as usize)
+        .map(|p| [p[0], p[1], p[2], p[3]])
+        .collect()
+}
+
+/// Lengths of the stretches of one colour along a row, with where they start.
+fn runs(row: &[[u8; 4]]) -> Vec<(usize, usize, [u8; 4])> {
+    let mut out: Vec<(usize, usize, [u8; 4])> = Vec::new();
+    for (x, p) in row.iter().enumerate() {
+        match out.last_mut() {
+            Some(r) if r.2 == *p => r.1 += 1,
+            _ => out.push((x, 1, *p)),
+        }
+    }
+    out
+}
+
+/// `attr{crisp}` and `ent.crisp`: every pixel of the gui, and every texel of
+/// the sprite, is the same whole number of window pixels, in a window neither
+/// divides; and a pick hits the texel drawn there.
+#[test]
+fn crisp_pixels_are_all_one_size() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter: skipping the crisp test");
+        return;
+    };
+    let dir = cart_dir_with("crisp", CRISP_CART);
+    let start = Instant::now();
+    let size = (1244, 764);
+    let mut inst = Instance::new(
+        &gpu,
+        Options {
+            saves: vec![],
+            cart: Cart::Path(dir.clone()),
+            size,
+            scale: 1.0,
+            policy: Policy {
+                audio: false,
+                ..Policy::open()
+            },
+        },
+    )
+    .unwrap();
+    let (mut heard, mut called) = (Vec::new(), Vec::new());
+    run_calls(&mut inst, &mut heard, &mut called, start, "main", |h, _| {
+        has(h, "crisp 5") || has(h, "crisp 5.0")
+    });
+    let draw = |inst: &mut Instance| {
+        let until = Instant::now() + Duration::from_millis(600);
+        while Instant::now() < until {
+            if inst.frame(start.elapsed()) {
+                inst.render();
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    };
+    draw(&mut inst);
+    // the stretched gui: 3.19 pixels each, so threes and fours
+    let widths = |row: &[[u8; 4]]| {
+        let r = runs(row);
+        let mut w: Vec<usize> = r[..r.len() - 1].iter().map(|r| r.1).collect();
+        w.sort();
+        w.dedup();
+        w
+    };
+    assert_eq!(widths(&row_at(&gpu, &inst, 8)), [3, 4]);
+
+    assert!(inst.call("on", []));
+    draw(&mut inst);
+    assert_eq!(widths(&row_at(&gpu, &inst, 7)), [3], "gui pixels");
+
+    // the sprite near the middle: eight columns, five pixels each
+    let y = size.1 / 2;
+    let bars: Vec<_> = runs(&row_at(&gpu, &inst, y))
+        .into_iter()
+        .filter(|r| r.2[2] == 255 && r.2[1] == 0)
+        .collect();
+    let w: Vec<usize> = bars.iter().map(|r| r.1).collect();
+    assert_eq!(w, [5; 8], "sprite texels: {bars:?}");
+
+    // the first and last pixel of the third column are both texel 2
+    for x in [bars[2].0, bars[2].0 + 4] {
+        heard.clear();
+        let at = |v: usize, of: u32| petrichor64::host::Arg::Num((v as f64 + 0.5) / of as f64);
+        let src = [
+            at(x, size.0),
+            at(y as usize, size.1),
+        ];
+        assert!(inst.call("at", src));
+        run_calls(&mut inst, &mut heard, &mut called, start, "a pick", |h, _| {
+            h.iter().any(|m| m.starts_with("gui "))
+        });
+        assert!(
+            heard.iter().any(|m| m.starts_with("at true 2,")),
+            "at {x}: {heard:?}"
+        );
+        assert!(heard.iter().any(|m| m.starts_with("gui 415x255 3")), "{heard:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

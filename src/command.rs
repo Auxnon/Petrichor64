@@ -5802,6 +5802,17 @@ async fn async_load_app(
     if !overlay && bundle_relations.is_none() && (bundle_in.is_none() || core.save_dir.is_none()) {
         core.open_saves(game_path_in);
     }
+    // The gui's size is an app's own (`gui_px`, `crisp`): back to the default
+    // before the next one gets its rasters.
+    #[cfg(feature = "headed")]
+    if !overlay {
+        let p = &mut core.global.gui_params;
+        if p.px != 0. || p.crisp {
+            p.px = 0.;
+            p.crisp = false;
+            core.debounced_resize();
+        }
+    }
     let bundle = match bundle_in {
         Some(b) => {
             let bun = core.bundle_manager.bundles.get_mut(&b).unwrap();
@@ -5845,7 +5856,6 @@ async fn async_load_app(
     // silenced the game for good.
     if !privileged {
         core.global.clean_app_attrs();
-
         // App (re)load: clear any instruments/samples a previous run registered so
         // a since-removed `smpl`/`instr` doesn't keep playing the stale definition.
         #[cfg(feature = "audio")]

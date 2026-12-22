@@ -59,6 +59,8 @@ struct RawHit {
     normal: Vec3,
     atlas_uv: Vec2,
     kind: PickKind,
+    /// A crisp sprite: in front of anything that isn't, however far.
+    on_top: bool,
 }
 
 /// The pointer ray for the camera the last frame drew with, as
@@ -91,6 +93,7 @@ pub fn pick(core: &Core, bundle: u8, tiles: bool, ray: (Vec3, Vec3)) -> Option<P
     let (origin, dir) = ray;
     let view = core.global.last_cam_matrices.map(|m| m.1)?;
     let mut hits: Vec<RawHit> = Vec::new();
+    let crisp = crate::crisp::on(core);
 
     if let Some(b) = core.ent_manager.bundles.get(&bundle) {
         for (eref, ent, uni) in b.array.iter() {
@@ -106,6 +109,12 @@ pub fn pick(core: &Core, bundle: u8, tiles: bool, ray: (Vec3, Vec3)) -> Option<P
             let model_mat = Mat4::from_cols_array_2d(&u.model);
             let uv_mod = Vec4::from_array(u.uv_mod);
             let kind = PickKind::Ent { id, asset };
+            if crisp && crate::crisp::scale(&u) > 0. {
+                if let Some(h) = crisp_hit(core, origin, dir, &u) {
+                    hits.push(RawHit { kind, ..h });
+                }
+                continue;
+            }
             if u.effects[0] > 0. {
                 if let Some(h) = billboard_hit(
                     origin,
@@ -177,6 +186,8 @@ pub fn pick(core: &Core, bundle: u8, tiles: bool, ray: (Vec3, Vec3)) -> Option<P
     }
 
     let depth = |h: &RawHit| match h.kind {
+        // drawn over everything
+        _ if h.on_top => h.t - 1e9,
         PickKind::Ent { .. } => h.t - ENT_LEAD,
         PickKind::Tile { .. } => h.t,
     };
@@ -301,6 +312,7 @@ fn mesh_hits(
                 normal,
                 atlas_uv,
                 kind: kind.clone(),
+                on_top: false,
             });
         }
     }
@@ -346,6 +358,40 @@ fn billboard_hit(
         normal: -dir,
         atlas_uv,
         kind: PickKind::Tile { x: 0, y: 0, z: 0 }, // replaced by the caller
+        on_top: false,
+    })
+}
+
+/// A crisp sprite, in the window rectangle it is drawn in (crisp.rs). The hit
+/// point is where the ray passes the sprite's depth.
+fn crisp_hit(
+    core: &Core,
+    origin: Vec3,
+    dir: Vec3,
+    u: &crate::ent::EntityUniforms,
+) -> Option<RawHit> {
+    let (persp, view) = core.global.last_cam_matrices?;
+    let clip = persp * view;
+    let win = vec2(core.gfx.size.width as f32, core.gfx.size.height as f32);
+    let dim = core.tex_manager.atlas_dim;
+    let atlas = vec2(dim.x as f32, dim.y as f32);
+    let (r, _) = crate::crisp::rect(clip, u, atlas, win)?;
+    let ndc = clip.project_point3(origin + dir * 16.);
+    let p = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * win;
+    let uv = (p - vec2(r.x, r.y)) / vec2(r.z, r.w);
+    if uv.x < 0. || uv.y < 0. || uv.x >= 1. || uv.y >= 1. {
+        return None;
+    }
+    let c = view * Mat4::from_cols_array_2d(&u.model) * vec4(0., 0., 0., 1.);
+    let o = view.transform_point3(origin);
+    let d = view.transform_vector3(dir);
+    let m = u.uv_mod;
+    Some(RawHit {
+        t: (c.z - o.z) / d.z,
+        normal: -dir,
+        atlas_uv: uv * vec2(m[2], m[3]) + vec2(m[0], m[1]),
+        kind: PickKind::Tile { x: 0, y: 0, z: 0 }, // replaced by the caller
+        on_top: true,
     })
 }
 

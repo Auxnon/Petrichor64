@@ -1,5 +1,8 @@
 ## UNRELEASED
 
+- **Pixels that line up.** `attr{crisp=true}` makes every gui pixel a whole number of window pixels: the gui used to stretch to the window, so some of its columns and rows came out wider than others. `ent.crisp = n` does the same for a sprite in the scene, each texel n window pixels square, drawn over the finished frame rather than through the scene's own resolution; `app.pick` and `hit.pick` hit the texel that is on screen. Both are off by default. `attr().gui_scale` is the window pixels a gui pixel. See `guide/attr.md` and `guide/entity.md`
+- `attr{gui_px=}` no longer carries over into the next app
+- **The image editor's (Ctrl+P) panel drags**, stays whole on screen (clear of a phone's bars, the gear and SAVE), and is smaller, with icons in place of words. The eraser swatch no longer drops off the palette
 - **`hit.pick(x, y)`: any app ray-picks its own scene.** The entity or tile under the pointer (or a screen point), as the table `app.pick` gives an overlay. See `guide/pick.md`
 - **`cin(true)`: the text that was typed**, as the system made it (layout, shift, key repeat), for a text field. `cin()` is unchanged. A host's `Input::Text` now reaches the cart this way while the console is closed
 - `text` draws typographic punctuation as its keyboard spelling (dashes, curly quotes, `…` as `...`, bullets, arrows, odd spaces) instead of one wrong glyph for all of them

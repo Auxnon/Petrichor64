@@ -392,9 +392,10 @@ impl crate::root::Core {
         }
         let frame = self.strip_frame();
         let l = layout(&frame);
+        let shown = self.gui_shown();
         let (px, py) = (
-            (x * frame.gui.0 as f32) as i32,
-            (y * frame.gui.1 as f32) as i32,
+            (x * shown[0] * frame.gui.0 as f32) as i32,
+            (y * shown[1] * frame.gui.1 as f32) as i32,
         );
         use crate::host::Request;
         let Some(item) = hit(&l, px, py) else {

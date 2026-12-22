@@ -57,6 +57,8 @@ pub struct GlobalMap {
     pub inset: [f32; 4],
     /// Physical pixels a logical one (a dp, a CSS pixel).
     pub scale: f32,
+    /// Window pixels a gui pixel: whole with `attr{crisp=true}`.
+    pub gui_scale: f32,
     /// "desk", "phone" or "tablet".
     #[serde(with = "crate::ask::stat")]
     pub form: &'static str,
@@ -87,6 +89,7 @@ impl GlobalMap {
             gui: res,
             inset: [0.; 4],
             scale: 1.,
+            gui_scale: 1.,
             form: "desk",
         }
     }
@@ -95,6 +98,12 @@ impl GlobalMap {
     pub fn with_display(mut self, scale: f32, form: &'static str) -> Self {
         self.scale = scale;
         self.form = form;
+        self
+    }
+
+    #[allow(dead_code)] // headed builds only
+    pub fn with_gui_scale(mut self, gui_scale: f32) -> Self {
+        self.gui_scale = gui_scale;
         self
     }
 
@@ -152,6 +161,7 @@ impl GlobalMap {
         }
         table.set_str(mc, "inset", vm.wrap_table(mc, inset));
         table.set_str(mc, "scale", self.scale as f64);
+        table.set_str(mc, "gui_scale", self.gui_scale as f64);
         table.set_str(mc, "form", lstr(mc, self.form));
         table.set_str(mc, "touch", self.form != "desk");
     }

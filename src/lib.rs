@@ -35,6 +35,8 @@ mod collide;
 mod command;
 #[cfg(feature = "headed")]
 mod controls;
+#[cfg(feature = "headed")]
+mod crisp;
 #[cfg(target_os = "android")]
 mod droid;
 #[cfg(feature = "headed")]
@@ -3815,6 +3817,16 @@ impl Core {
                         self.debounced_resize();
                     }
                 }
+                // The gui's size is the app's to choose: an overlay shares it
+                // and can't change it under the app.
+                "crisp" if self.bundle_manager.is_overlay(id) => {}
+                "crisp" => {
+                    let crisp = Self::val2bool(v);
+                    if crisp != self.global.gui_params.crisp {
+                        self.global.gui_params.crisp = crisp;
+                        self.debounced_resize();
+                    }
+                }
                 "fullscreen" => {
                     self.global.fullscreen = Self::val2bool(v);
                     self.check_fullscreen();
@@ -4490,6 +4502,7 @@ impl Core {
                             (self.gfx.size.width, self.gfx.size.height),
                             (self.gui.size[0], self.gui.size[1]),
                         )
+                        .with_gui_scale(self.gui_scale()[0])
                         .with_inset(self.global.safe_inset)
                         .with_display(self.gfx.scale as f32, self.form());
                     #[cfg(not(feature = "headed"))]
