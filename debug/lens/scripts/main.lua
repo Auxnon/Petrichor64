@@ -6,7 +6,7 @@
 
 amt = 0.5
 NOW = "none"
-NAMES = { "none", "wave", "blur", "edge", "dots", "tube" }
+NAMES = { "none", "wave", "blur", "edge", "dots", "tube", "cube" }
 
 function wave(p, pic)
 	local x = p.x + sin(p.y * 30 + now() * 3) * amt * 0.03
@@ -63,6 +63,56 @@ function tube(p, pic, size)
 	return c * line * (1.1 - r * 0.25)
 end
 
+-- a cube stood on a corner, ray marched: nothing here is in the scene.
+-- A, B and C are its edges, each leaning the same way off straight up (z)
+A = vec3(0.8165, 0, 0.5774)
+B = vec3(-0.4082, 0.7071, 0.5774)
+C = vec3(-0.4082, -0.7071, 0.5774)
+SUN = vec3(-0.5, -0.6, 0.62)
+spin = 0
+
+-- how far a point is from the cube: under zero is inside
+function solid(p)
+	local c = cos(spin)
+	local s = sin(spin)
+	local r = vec3(p.x * c - p.y * s, p.x * s + p.y * c, p.z)
+	local q = vec3(r:dot(A), r:dot(B), r:dot(C))
+	local half = 0.2 + amt * 0.5
+	local d = vec3(abs(q.x), abs(q.y), abs(q.z)) - vec3(half, half, half)
+	local out = vec3(math.max(d.x, 0), math.max(d.y, 0), math.max(d.z, 0))
+	return out:length() + math.min(math.max(d.x, math.max(d.y, d.z)), 0)
+end
+
+function cube(p, pic, size)
+	local eye = vec3(0, -3, 0.5)
+	local ray = vec3((p.x - 0.5) * size.x / size.y, 1.4, 0.35 - p.y):normalize()
+	local t = 0
+	local hit = false
+	for i = 1, 48 do
+		local d = solid(eye + ray * t)
+		if d < 0.001 then
+			hit = true
+			break
+		end
+		t = t + d
+		if t > 8 then
+			break
+		end
+	end
+	if not hit then
+		return pic(p) * 0.5
+	end
+	-- which way the surface faces, from the distance either side
+	local at = eye + ray * t
+	local e = 0.002
+	local n = vec3(
+		solid(at + vec3(e, 0, 0)) - solid(at - vec3(e, 0, 0)),
+		solid(at + vec3(0, e, 0)) - solid(at - vec3(0, e, 0)),
+		solid(at + vec3(0, 0, e)) - solid(at - vec3(0, 0, e))
+	):normalize()
+	return vec3(1, 0.55, 0.2) * (0.25 + 0.75 * math.max(n:dot(SUN), 0))
+end
+
 function main()
 	local im = img(16, 16)
 	im:fill("7a6")
@@ -95,21 +145,22 @@ end
 
 function wear(name)
 	NOW = name
-	local fns = { wave = wave, blur = blur, edge = edge, dots = dots, tube = tube }
+	local fns = { wave = wave, blur = blur, edge = edge, dots = dots, tube = tube, cube = cube }
 	lens(fns[name])
 end
 
 function loop()
 	kit_begin()
+	spin = now() * 0.8
 	for i, b in ipairs(BOXES) do
 		b.rz += 0.01 * i
 	end
-	panel(4, 4, 262, 34)
+	panel(4, 4, 304, 34)
 	local pick = choose(8, 8, NAMES, NOW)
 	if pick ~= NOW then
 		wear(pick)
 	end
-	amt = slider(8, 23, 250, "AMOUNT", amt, 0, 1)
+	amt = slider(8, 23, 292, "AMOUNT", amt, 0, 1)
 	if TEST_HOOK ~= nil then
 		TEST_HOOK()
 	end
