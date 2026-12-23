@@ -334,7 +334,10 @@ mod web_embed {
 
         println!("cargo::rerun-if-env-changed=CHOR_WEB_DIST");
         let dist = match std::env::var_os("CHOR_WEB_DIST") {
-            Some(dir) => PathBuf::from(dir),
+            Some(dir) => {
+                println!("cargo::rerun-if-changed={}", Path::new(&dir).display());
+                PathBuf::from(dir)
+            }
             None => {
                 // Only the inputs to the web build: listing web/ whole would
                 // include web/synth, which wasm-pack rewrites on every build,
@@ -493,7 +496,11 @@ mod tui_embed {
 
         println!("cargo::rerun-if-env-changed=CHOR_TUI_BIN");
         let bin = match std::env::var_os("CHOR_TUI_BIN") {
-            Some(path) => PathBuf::from(path),
+            Some(path) => {
+                let path = PathBuf::from(path);
+                println!("cargo::rerun-if-changed={}", path.display());
+                path
+            }
             None => {
                 for input in ["build.rs", "Cargo.toml", "Cargo.lock", "src"] {
                     println!("cargo::rerun-if-changed={}", input);

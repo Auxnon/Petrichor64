@@ -34,6 +34,12 @@ opt-level = "z"  # Optimize for size.
 lto = true
 panic ="abort"
 
+# `just quick`: release without LTO, for trying a change. Links in a second, not
+# over a minute; the binary is about a third bigger.
+[profile.quick]
+inherits = "release"
+lto = "off"
+
 [profile.release-nightly]
 inherits = "release"
 

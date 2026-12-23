@@ -181,6 +181,31 @@ serve dir='web/dist' *flags='':
 install:
     cargo install --locked --path . --features kitchensink --target-dir target
 
+# Install `chor` fast, for trying a change: the default features (no `-w` or
+# `-t`) and no LTO. Extra flags go to cargo install.
+quick *flags='':
+    cargo install --locked --path . --profile quick --target-dir target {{flags}}
+
+# `quick` with everything `install` has. The web and terminal versions inside
+# are the last ones built, so `chor -w` and `chor -t` can run older engine code:
+# `just install` (or `just web-build`, for `-w`) renews them. One that was never
+# built is built now, which is slow.
+quick-kitchen *flags='':
+    #!/usr/bin/env bash
+    set -euo pipefail
+    newest() { ls -t "$@" 2>/dev/null | head -n 1 || true; }
+    if [ -z "${CHOR_WEB_DIST:-}" ]; then
+        web=$(newest web/dist/index.html target/*/build/*/out/web-dist/index.html)
+        [ -z "$web" ] || export CHOR_WEB_DIST="$PWD/$(dirname "$web")"
+    fi
+    if [ -z "${CHOR_TUI_BIN:-}" ]; then
+        tui=$(newest target/tui-embed/*/release/chor)
+        [ -z "$tui" ] || export CHOR_TUI_BIN="$PWD/$tui"
+    fi
+    echo "web version: ${CHOR_WEB_DIST:-building it}"
+    echo "terminal version: ${CHOR_TUI_BIN:-building it}"
+    cargo install --locked --path . --features kitchensink --profile quick --target-dir target {{flags}}
+
 # Terminal-only build, beside the normal `chor`: cargo can only install it as
 # `chor`, so it goes in its own root and is linked in as `chor-tui`.
 install-tui:
