@@ -2763,9 +2763,14 @@ function nimg(w, h) end"
                 let low = asset.to_lowercase();
                 if tile_named.borrow_mut().insert(low.clone()) {
                     let (mtx, mrx) = sync_channel::<TileResponse>(1);
+                    // On the web the worker's world reads its line only after
+                    // this call returns: waiting would never end.
+                    #[cfg(not(target_arch = "wasm32"))]
                     if tiles.send((TileCommand::MapModel(low), mtx)).is_ok() {
                         let _ = mrx.recv();
                     }
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = (tiles.send((TileCommand::MapModel(low), mtx)), mrx);
                 }
 
                 if let Some(built) = mesh_from_table(&t, vm, mc) {
