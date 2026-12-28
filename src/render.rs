@@ -152,6 +152,10 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
         // a crisp gui pixel is a whole number of the CRT's cells
         core.debounced_resize();
     }
+    if let Err(e) = core.gfx.fit_lens(&mut core.global.screen_effects.lens) {
+        let msg = format!("!!lens: the gpu refused it: {e}");
+        core.loggy.log(crate::log::LogType::LuaError, &msg);
+    }
     // LCD (modernize) draws the gui at full resolution over the post pass;
     // the CRT keeps it in the scene so it curves and scanlines with it
     let gui_on_top = !crt;
@@ -671,13 +675,19 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
         glow_pass.set_bind_group(0, &gfx.post.post_bind_group, &[]);
         glow_pass.draw(0..4, 0..1);
     }
+    // Off while the console is open, so a lens that hides everything can still
+    // be got out of.
+    let lens = gfx.lens.as_ref().filter(|_| !core.global.console);
+    if let (Some(l), Some((_, vals))) = (lens, &core.global.screen_effects.lens) {
+        l.load(&gfx.queue, core.model_manager.rig.clock() as f32, vals);
+    }
     encoder.push_debug_group("Post Render");
     {
         let mut post_pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Post Pass"),
             color_attachments: &[Some(RenderPassColorAttachment {
                 depth_slice: None,
-                view: &view, //&core.post.post_texture_view,
+                view: lens.map_or(&view, |l| &l.target),
                 resolve_target: None,
                 ops: Operations {
                     load: LoadOp::Clear(Color::BLACK),
@@ -705,6 +715,26 @@ pub fn render_loop(core: &mut Core, _iteration: u64) -> DrawState {
         }
     }
     encoder.pop_debug_group();
+
+    if let Some(l) = lens {
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("Lens Pass"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                depth_slice: None,
+                view: &view,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Color::BLACK),
+                    store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            ..Default::default()
+        });
+        pass.set_pipeline(&l.pipeline);
+        pass.set_bind_group(0, &l.group, &[]);
+        pass.draw(0..4, 0..1);
+    }
 
     // CHOR_SNAP test grabs (src/snap.rs): the presented frame when the
     // swapchain allows copying from it (it has the gui composited on top),

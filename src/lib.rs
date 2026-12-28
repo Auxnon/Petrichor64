@@ -65,6 +65,7 @@ pub use instance::Instance;
 pub use {wgpu, winit};
 #[cfg(any(feature = "ws", feature = "online_capable"))]
 mod json;
+mod lens;
 mod log;
 mod lua_chnk;
 #[cfg(any(feature = "ws", feature = "online_capable"))]
@@ -3985,6 +3986,10 @@ impl Core {
                     id,
                 );
             }
+            VmToHost::Lens(_look) => {
+                #[cfg(feature = "headed")]
+                self.global.screen_effects.wear(_look);
+            }
             VmToHost::Monitor(id) => {
                 crate::root::apply_monitor(&mut self.global, id);
             }
@@ -4319,6 +4324,10 @@ impl Core {
                 }
                 MainCommmand::GetChip(tx) => {
                     self.log_check(tx.send(self.global.chip));
+                }
+                MainCommmand::Lens(_look) => {
+                    #[cfg(feature = "headed")]
+                    self.global.screen_effects.wear(_look);
                 }
                 MainCommmand::SetMonitor(monitor_id) => {
                     crate::root::apply_monitor(&mut self.global, monitor_id);

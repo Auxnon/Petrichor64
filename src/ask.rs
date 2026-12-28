@@ -213,6 +213,7 @@ commands! {
         MainCommmand::MouseGrab(on) => Outgoing::Msg(VmToHost::MouseGrab(on));
         MainCommmand::SetChip(id) => Outgoing::Msg(VmToHost::Chip(id));
         MainCommmand::SetMonitor(id) => Outgoing::Msg(VmToHost::Monitor(id));
+        MainCommmand::Lens(look) => Outgoing::Msg(VmToHost::Lens(look));
         MainCommmand::Globals(table) => Outgoing::Msg(VmToHost::Globals(
             table.iter().map(|(k, v)| (k.clone(), ValueWire::from(v))).collect(),
         ));

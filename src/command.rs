@@ -1842,6 +1842,36 @@ function chip(code) end"
 function mon(code) end"
     );
 
+    // The engine's own look at the picture is an app's to give: a tool over it
+    // would only be looking through it.
+    let pitcher = main_pitcher.clone();
+    crate::lens::doff();
+    lua!(
+        "lens",
+        move |vm, mc, f: Option<Value>| {
+            if is_overlay {
+                return Err(static_err("lens: only the app can wear one"));
+            }
+            let f = f.filter(|f| !matches!(f, Value::Nil | Value::Bool(false)));
+            let look = match &f {
+                Some(f) => crate::lens::wear(vm, f).map_err(|e| make_err(&format!("lens: {e}")))?,
+                None => {
+                    crate::lens::doff();
+                    crate::lens::LensLook::Off
+                }
+            };
+            vm.globals
+                .borrow_mut(mc)
+                .set_str(mc, crate::lens::KEPT, f.unwrap_or(Value::Nil));
+            lua_err!(pitcher.send((bundle_id, MainCommmand::Lens(look))));
+            Ok(Value::Nil)
+        },
+        "Look at the finished picture through a function the gpu runs for every pixel; no function takes it off",
+        "
+---@param f (fun(p: vec2, pic: fun(p: vec2): vec3, size: vec2): vec3|number)?
+function lens(f) end"
+    );
+
     // The collision system's queries — see guide/hit.md. `hit.pair(a, b)` is
     // a function, not a colon method (`ent1:hit(ent2)` as originally asked):
     // silt-lua's native-call plumbing (`NativeReturn`) isn't reachable from
@@ -6324,6 +6354,8 @@ pub enum MainCommmand {
     /// Display monitor preset: 0=LCD, 1=Slot (slot-mask CRT), 2=Grille
     /// (aperture-grille CRT). See `guide/mon.md`.
     SetMonitor(u8),
+    /// `lens(f)`, translated already (lens.rs).
+    Lens(crate::lens::LensLook),
     GetMonitor(SyncSender<u8>),
     Make(Vec<String>, SyncSender<u8>),
     Anim(String, Vec<String>, u32),
