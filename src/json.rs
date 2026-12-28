@@ -82,8 +82,9 @@ pub fn from_json<'gc>(vm: &VM<'gc>, mc: &Mutation<'gc>, j: Json) -> Value<'gc> {
         Json::String(s) => vm.new_string(mc, s),
         Json::Array(a) => {
             let mut t = vm.raw_table();
-            for v in a {
-                t.push(from_json(vm, mc, v));
+            for (i, v) in a.into_iter().enumerate() {
+                // `push` of a nil adds nothing, and what follows would move up
+                let _ = t.insert(Value::Integer(i as i64 + 1), from_json(vm, mc, v));
             }
             vm.wrap_table(mc, t)
         }
@@ -94,5 +95,26 @@ pub fn from_json<'gc>(vm: &VM<'gc>, mc: &Mutation<'gc>, j: Json) -> Value<'gc> {
             }
             vm.wrap_table(mc, t)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Phoenix broadcast starts with two nulls: the rest keep their places.
+    #[test]
+    fn nulls_in_an_array_keep_their_slots() {
+        let mut lua = silt_lua::Lua::new_with_standard();
+        lua.enter::<_, ()>(|vm, mc| {
+            let j = serde_json::from_str("[null, null, \"topic\", null, 5]").unwrap();
+            let v = from_json(vm, mc, j);
+            let Value::Table(t) = v else { panic!() };
+            let t = t.borrow();
+            assert_eq!(t.len(), 5);
+            assert!(!matches!(t.getn(1), Some(v) if !matches!(v, Value::Nil)));
+            assert!(matches!(t.getn(3), Some(Value::String(s)) if s.as_str() == "topic"));
+            assert!(matches!(t.getn(5), Some(Value::Integer(5))));
+        });
     }
 }

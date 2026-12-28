@@ -7,7 +7,7 @@ A object representing an established, failed, or closed connection, made by [con
   anything else an object)
 - `socket:recv(json?:boolean):string|table|nil` - next received message, `nil` if
   nothing arrived. Pass `true` to decode it from JSON into a table (JSON `null`
-  becomes `nil`); a message that isn't valid JSON still comes back as a string
+  becomes `nil`, and in an array still takes up its place); a message that isn't valid JSON still comes back as a string
 - `socket:test():string|nil` - check status of connection. Will return nil while
   connecting or open, an error message for failures, otherwise 'safe close' when
   closed on purpose or by the other side
