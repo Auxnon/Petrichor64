@@ -108,11 +108,11 @@ impl Tilesets {
     /// Re-read which tile index each member name has; names are indexed as
     /// they're first used, so this runs before each meshing pass. A name in
     /// two tilesets belongs to the later one.
-    pub fn resolve(&mut self, names: &FxHashMap<String, u32>) {
+    pub fn resolve(&mut self, number: impl Fn(&str) -> Option<u32>) {
         self.members.clear();
         for (i, set) in self.sets.iter().enumerate() {
             for t in &set.tiles {
-                if let Some(&ind) = names.get(t) {
+                if let Some(ind) = number(t) {
                     self.members.insert(ind, i as u16);
                 }
             }
@@ -938,12 +938,12 @@ mod tests {
         let mut names = FxHashMap::default();
         names.insert("dirt".to_string(), 5);
         names.insert("stone".to_string(), 6);
-        sets.resolve(&names);
+        sets.resolve(|n| names.get(n).copied());
         assert_eq!(sets.member(5), Some(0));
         assert_eq!(sets.member(6), Some(1));
         assert_eq!(sets.member(0), None);
         sets.define(def("a", &[]));
-        sets.resolve(&names);
+        sets.resolve(|n| names.get(n).copied());
         assert_eq!(sets.member(5), None);
         assert_eq!(sets.member(6), Some(0));
     }

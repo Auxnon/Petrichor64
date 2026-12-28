@@ -79,6 +79,9 @@ pub enum HostToVm {
     /// Every texture main holds (name, width, height, RGBA), for `tex('name')`
     /// in the VM, which can't wait on main for one.
     Textures(Vec<(String, u32, u32, serde_bytes::ByteBuf)>),
+    /// Name, low and high corner of the models main has loaded since the last
+    /// batch, for the VM's colliders (`hit::Boxes`).
+    Boxes(Vec<(String, [f32; 3], [f32; 3])>),
     /// The cart's bundled `.chunk` files (stem, bytes), for `chnk('name')`.
     Chunks(Vec<(String, serde_bytes::ByteBuf)>),
     /// Viewport resized.
@@ -108,7 +111,7 @@ pub enum VmToHost {
     /// order: name, then the six face textures.
     Make(Vec<String>),
     /// Entities whose look changed in the VM (asset, tex, size, offset, tint,
-    /// parent, flip). `EntUpdate` only streams transforms; main replaces its
+    /// parent, flip, their own tiles). `EntUpdate` only streams transforms; main replaces its
     /// mirror with these and re-resolves model and texture.
     EntProps(Vec<LuaEnt>),
     /// Upload/replace a named texture's pixels (RGBA8, row-major).
@@ -188,14 +191,9 @@ pub enum VmToHost {
     /// to the VM and sync as whole chunks — the "phantom chunk" batching). Main
     /// rebuilds the GPU chunk models via World::process_sync.
     WorldSync {
+        names: Vec<(String, u32)>,
         chunks: Vec<ChunkWire>,
         dropped: bool,
-    },
-    /// Sync a tile-texture name→index mapping so main's local mapper can resolve
-    /// a chunk cell's int back to an atlas uv.
-    MapTex {
-        name: String,
-        index: u32,
     },
     /// A `tset(...)` definition; main meshes its members on the dual grid.
     Tileset(crate::tileset::TilesetDef),

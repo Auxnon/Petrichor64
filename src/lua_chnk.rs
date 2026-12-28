@@ -93,22 +93,12 @@ impl UserData for LuaChnk {
             let Some((bundle_id, pitcher)) = &this.out else {
                 return Ok(false);
             };
-            // The web's VM worker can't wait on the main thread, and a
-            // browser has no game folder to write to.
-            #[cfg(target_arch = "wasm32")]
-            {
-                let _ = (bundle_id, pitcher, path);
-                Ok(false)
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(0);
-                let sent = pitcher.send((
-                    *bundle_id,
-                    MainCommmand::WriteBytes(path, this.data.encode(), tx),
-                ));
-                Ok(sent.is_ok() && rx.recv().unwrap_or(false))
-            }
+            let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+            let sent = pitcher.send((
+                *bundle_id,
+                MainCommmand::WriteBytes(path, this.data.encode(), tx),
+            ));
+            Ok(sent.is_ok() && rx.recv().unwrap_or(false))
         });
     }
 }

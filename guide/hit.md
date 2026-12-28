@@ -22,9 +22,8 @@ if floor then player.z = floor.z + 1 end
 **`hit.pair(a, b)` is a function, not a colon method** (`a:hit(b)`, as first
 asked for) — silt-lua's native-call return plumbing isn't reachable from
 outside the interpreter crate, so a `LuaEnt` userdata method has no way to
-bridge to a channel-backed native and get a return value back; only fire-and-
-forget calls work from there (the same trick `entity:copy()` uses to reach
-`make()`). A plain function has normal engine access, so that's the shape.
+call a native and get a return value back; only fire-and-forget calls work from
+there (the same trick `entity:copy()` uses to reach `make()`).
 
 ### Shapes and defaults
 
@@ -67,15 +66,17 @@ local slide = vel - n * vel:dot(n) -- the tangential component
 
 ### Performance notes
 
+All of it runs beside your script, on the web too, so no query waits for a
+frame and each sees what the lines before it did.
+
 - **`hit.all()`** is the O(n²)-avoided batch query: entities are bucketed by
   which tile-chunk (roughly a 512-unit cube) their collider center falls in,
   and only same-bucket pairs are tested. Two colliders that overlap but
   straddle a chunk boundary line can be missed — an accepted v1 simplification
   given how large a chunk is relative to anything likely to collide.
-- **`hit.cell()`** reads the world grid through a locally-held mirror that's
-  synced once a frame, not a per-tile round trip — cheap enough to call every
-  frame for a moving entity. That also means a tile placed this frame (via
-  `tile()`) won't be visible to `hit.cell()` until next frame.
+- **`hit.cell()`** looks through the chunks its collider reaches in one go, not
+  a tile at a time — cheap enough to call every frame for a moving entity. A
+  tile placed by the line before is seen.
 - **`hit.grid()`** — the moving/rotating counterpart to `hit.cell()`, testing
   against another entity's own tile grid (`ent:tile(...)`, see
   [entity](#entity)) instead of the static world. A grid can be rotated, so

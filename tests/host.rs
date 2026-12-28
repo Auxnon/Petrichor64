@@ -2103,3 +2103,177 @@ fn crisp_lines_up_with_the_crt() {
     assert!(seen[0] > seen[1] + 4, "it isn't bent: {seen:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Every collision query, on the lines right after what it asks about and
+/// again some frames later. The first run writes `ship.glb`, which the second
+/// loads.
+const HIT_CART: &str = r#"
+function num(v)
+    local n = flr(v * 100 + 0.5)
+    return tostring(flr(n))
+end
+function hitstr(h)
+    local x = num(h.normal[1])
+    local y = num(h.normal[2])
+    local z = num(h.normal[3])
+    local d = num(h.depth)
+    return x .. "," .. y .. "," .. z .. " " .. d
+end
+function cellstr(t)
+    local x = num(t[1] / 100)
+    local y = num(t[2] / 100)
+    local z = num(t[3] / 100)
+    return x .. "," .. y .. "," .. z
+end
+function add(k, v)
+    local line = WHEN .. " " .. k .. "=" .. v
+    host.send(line)
+end
+function pairstr(a, b)
+    local h = hit.pair(a, b)
+    if h then
+        return hitstr(h)
+    end
+    return "nil"
+end
+function named(id)
+    local n = NAMES[tostring(flr(id))]
+    if n then
+        return n
+    end
+    return "?"
+end
+function called(n, e)
+    NAMES[tostring(flr(e.id))] = n
+    return e
+end
+function report()
+    add("slabs", pairstr(A, B))
+    add("sprites", pairstr(C, D))
+    add("mixed", pairstr(A, C))
+    add("crate", pairstr(K, L))
+    add("ship", pairstr(S, T))
+    add("shaped", pairstr(P, Q))
+    for i, h in ipairs(hit.all()) do
+        local a = named(h.a)
+        local b = named(h.b)
+        local w = a .. b
+        if a > b then
+            w = b .. a
+        end
+        add("all", w)
+    end
+    for i, h in ipairs(hit.cell(A.id)) do
+        local w = cellstr(h.tile) .. " " .. hitstr(h)
+        add("cell", w)
+    end
+    for i, h in ipairs(hit.grid(R.id)) do
+        local w = named(h.owner) .. " " .. cellstr(h.tile) .. " " .. hitstr(h)
+        add("grid", w)
+    end
+    local none = hit.grid(G.id)
+    add("own", tostring(#none))
+    add("done", "1")
+end
+function main()
+    NAMES = {}
+    FRAMES = 0
+    WHEN = "now"
+    local im = img(16, 16)
+    im:fill("f00")
+    tex("face", im)
+    local points = { { -1, -1, 0 }, { 1, -1, 0 }, { 1, 1, 0 }, { -1, 1, 1 } }
+    mod("Slab", { v = points, i = { 0, 1, 2, 0, 2, 3 } })
+    mod("crate", { t = { "face" } })
+    glb("assets/ship.glb", { v = { { -3, -1, 0 }, { 3, -1, 0 }, { 3, 1, 2 } }, i = { 0, 1, 2 } })
+    A = called("A", make("slab", 0, 0, 0))
+    B = called("B", make("slab", 1.5, 0.25, 0))
+    C = called("C", make("face", 20, 0, 0))
+    D = called("D", make("face", 20.5, 0, 0))
+    K = called("K", make("crate", 30, 0, 0))
+    L = called("L", make("crate", 30, 0.75, 0))
+    S = called("S", make("ship", 0, 40, 0))
+    T = called("T", make("ship", 5, 40, 0))
+    P = called("P", make("face", -20, 0, 0))
+    P.hit_shape = "box"
+    P.hit_size = { 2, 1, 1 }
+    Q = called("Q", make("slab", -18, 0, 0, 2))
+    G = called("G", make("face", 40, 40, 0))
+    G.rz = 1.5707963
+    G:tile("face", 3, 0, 0)
+    R = called("R", make("face", 39.5, 43.5, 0.5))
+    X = called("X", make("slab", 0, 0, 0))
+    X:kill()
+    tile("face", 0, 0, 0)
+    tile("face", -1, 0, -1)
+    tile("face", 9, 9, 9)
+    report()
+end
+function loop()
+    FRAMES = FRAMES + 1
+    if FRAMES == 20 then
+        WHEN = "later"
+        report()
+    end
+end
+"#;
+
+#[test]
+fn collisions() {
+    std::thread::Builder::new()
+        .stack_size(32 << 20)
+        .spawn(collisions_body)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn collisions_body() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter: skipping the collision test");
+        return;
+    };
+    let dir = cart_dir_with("hits", HIT_CART);
+    for loaded in [false, true] {
+        let mut heard = vec![Vec::new()];
+        let mut inst = [Instance::new(
+            &gpu,
+            Options {
+                saves: vec![],
+                cart: Cart::Path(dir.clone()),
+                size: (64, 48),
+                scale: 1.0,
+                policy: Policy {
+                    audio: false,
+                    ..Policy::open()
+                },
+            },
+        )
+        .unwrap()];
+        run(&mut inst, &mut heard, Instant::now(), "the queries", |h| {
+            has(&h[0], "later done=1")
+        });
+        let said = |when: &str| {
+            let mut v: Vec<String> =
+                heard[0].iter().filter_map(|m| m.strip_prefix(when)).map(String::from).collect();
+            v.sort();
+            v
+        };
+        let (now, later) = (said("now "), said("later "));
+        assert_eq!(now, later, "a query on the next line sees what a later one does");
+        // 6 by 2 by 2 once it's a model, a sprite until then
+        let (ship, piled) = match loaded {
+            true => ("ship=-100,0,0 1600", "all=ST"),
+            false => ("ship=nil", "all=AB"),
+        };
+        let mut want = vec![
+            "all=AB", "all=CD", "all=KL", "all=PQ", piled, "cell=0,0,0 -100,0,0 1600",
+            "crate=0,-100,0 400", "done=1", "grid=G 3,0,0 -100,0,0 1600", "mixed=nil", "own=0",
+            "shaped=-100,0,0 3200", ship, "slabs=-100,0,0 800", "sprites=-100,0,0 800",
+        ];
+        want.sort();
+        want.dedup();
+        assert_eq!(later, want, "loaded={loaded}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

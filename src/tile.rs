@@ -14,7 +14,7 @@ use crate::ent::EntityUniforms;
 use crate::{
     model::{Model, ModelManager, Vertex},
     tileset::{Apron, Tilesets},
-    world::WorldInstance,
+    world::Names,
 };
 
 pub const CHUNK_SIZE: i32 = 32;
@@ -53,6 +53,7 @@ impl TileBatch {
         Some(self.names.len() as u16 - 1)
     }
 }
+#[derive(Default)]
 pub struct Layer {
     /** if all world tiles were cleared */
     pub dropped: bool,
@@ -60,13 +61,6 @@ pub struct Layer {
 }
 
 impl Layer {
-    pub fn new() -> Layer {
-        Layer {
-            dropped: false,
-            chunks: FxHashMap::default(), // ![Chunk::new()],
-        }
-    }
-
     pub fn get_dirty(&mut self) -> Vec<Chunk> {
         let mut v: Vec<Chunk> = vec![];
         for c in self.get_all_chunks_mut() {
@@ -88,25 +82,15 @@ impl Layer {
         self.get_chunk_from_pos(x, y, z)
     }
 
-    /** Set 1 tile in a chunk, if chunk doesn't exist it will create it and set the new tile */
+    /** Set 1 tile (its name's number, 0 for none) in a chunk, if chunk doesn't exist it will create it and set the new tile */
     pub fn set_tile(
         &mut self,
-        instance: &WorldInstance,
-        tile: &String,
+        cell_type: u32,
         meta: u8,
         ix: i32,
         iy: i32,
         iz: i32,
     ) {
-        let cell_type = if tile.len() == 0 {
-            0
-        } else {
-            match instance.get_model_index(&tile) {
-                Some(model_index) => model_index,
-                _ => instance.get_tex_index(&tile),
-            }
-        };
-
         let c = self.get_chunk_mut(ix, iy, iz);
         let index = ((((ix.rem_euclid(CHUNK_SIZE) * CHUNK_SIZE) + iy.rem_euclid(CHUNK_SIZE))
             * CHUNK_SIZE)
@@ -128,7 +112,7 @@ impl Layer {
     }
     pub fn get_tile(
         &self,
-        instance: &WorldInstance,
+        instance: &Names,
         ix: i32,
         iy: i32,
         iz: i32,
@@ -147,41 +131,22 @@ impl Layer {
         if t.0 == 0 {
             None
         } else {
-            match instance.get_model_by_index(t.0) {
-                Some(m) => Some((m, t.1)),
-                _ => match instance.get_tex_by_index(t.0) {
-                    Some(tex) => Some((tex, t.1)),
-                    _ => None,
-                },
-            }
+            instance.name(t.0).map(|name| (name.clone(), t.1))
         }
     }
 
     /// Set a whole batch at once: every name is looked up once, and a chunk
     /// is only looked up again when the next cell leaves it. Returns how many
     /// cells were written.
-    pub fn set_tiles(&mut self, instance: &WorldInstance, batch: &TileBatch) -> usize {
+    pub fn set_tiles(&mut self, names: &mut Names, batch: &TileBatch) -> usize {
         let kinds: Vec<u32> = batch
             .names
             .iter()
-            .map(|name| Self::kind_of(instance, name))
+            .map(|name| names.number(name))
             .collect();
         self.write_cells(batch.cells.iter().filter_map(|&(name, rot, pos)| {
             kinds.get(name as usize).map(|&kind| (kind, rot, pos))
         }))
-    }
-
-    /// The cell type a tile name stands for: air for `""`, else its model's
-    /// index or its texture's.
-    fn kind_of(instance: &WorldInstance, name: &str) -> u32 {
-        if name.is_empty() {
-            return 0;
-        }
-        let name = name.to_string();
-        match instance.get_model_index(&name) {
-            Some(model_index) => model_index,
-            _ => instance.get_tex_index(&name),
-        }
     }
 
     /// Write (cell type, rotation, position)s. A chunk is only looked up
@@ -211,11 +176,11 @@ impl Layer {
     }
 
     /// Place a `chnk` with its low corner at `at`. Cells it skips are left.
-    pub fn place(&mut self, instance: &WorldInstance, chnk: &crate::chnk::Chnk, at: IVec3) -> usize {
+    pub fn place(&mut self, names: &mut Names, chnk: &crate::chnk::Chnk, at: IVec3) -> usize {
         let kinds: Vec<u32> = chnk
             .names
             .iter()
-            .map(|n| Self::kind_of(instance, n))
+            .map(|n| names.number(n))
             .collect();
         self.write_cells(chnk.cells().map(|(off, cell, rot)| {
             let kind = match cell {
@@ -233,7 +198,7 @@ impl Layer {
     /// cells are captured as cleared, so placing it puts back exactly this.
     pub fn grab(
         &self,
-        instance: &WorldInstance,
+        instance: &Names,
         at: IVec3,
         size: IVec3,
     ) -> Result<crate::chnk::Chnk, String> {
@@ -262,10 +227,7 @@ impl Layer {
                 return (CLEAR, 0);
             }
             let cell = *cell_of.entry(kind).or_insert_with(|| {
-                let name = instance
-                    .get_model_by_index(kind)
-                    .or_else(|| instance.get_tex_by_index(kind));
-                match name {
+                match instance.name(kind).cloned() {
                     Some(name) if names.len() < (u16::MAX - FIRST) as usize => {
                         names.push(name);
                         FIRST + names.len() as u16 - 1
@@ -307,14 +269,6 @@ impl Layer {
         (lo.x <= hi.x).then(|| (lo, hi - lo + IVec3::ONE))
     }
 
-    /** Set multiple tiles from a large array */
-    #[allow(dead_code)]
-    pub fn set_tile_from_buffer(&mut self, instance: &WorldInstance, buffer: &Vec<(String, Vec4)>) {
-        for (s, t) in buffer {
-            self.set_tile(instance, s, t.x as u8, t.y as i32, t.z as i32, t.w as i32);
-        }
-    }
-
     /** Check if tile exists, if chunk is empty then default to false, do not create a new chunk */
     pub fn is_tile(&self, ix: i32, iy: i32, iz: i32) -> bool {
         match self.get_chunk(ix, iy, iz) {
@@ -328,19 +282,38 @@ impl Layer {
             _ => false,
         }
     }
+    /// The cells from `lo` to `hi` (both counted) that hold a tile, by x, then
+    /// y, then z. Only chunks that exist are looked through, so the box may be
+    /// any size.
+    pub fn solid(&self, lo: IVec3, hi: IVec3) -> Vec<IVec3> {
+        let mut out = vec![];
+        for c in self.chunks.values() {
+            let (a, b) = (lo.max(c.pos), hi.min(c.pos + IVec3::splat(CHUNK_SIZE - 1)));
+            for x in a.x..=b.x {
+                for y in a.y..=b.y {
+                    for z in a.z..=b.z {
+                        let p = ivec3(x, y, z);
+                        if c.cells[cell_index(p)].0 > 0 {
+                            out.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_unstable_by_key(|p| p.to_array());
+        out
+    }
+
     /// The first of `cells`, in order, that holds `tile`; with no name (or an
     /// empty one), the first that holds nothing.
     pub fn first_among(
         &self,
-        instance: &WorldInstance,
+        instance: &Names,
         tile: Option<String>,
         cells: &[IVec3],
     ) -> Option<[i32; 3]> {
         let target = match tile {
-            Some(t) if !t.is_empty() => match instance.get_model_index(&t) {
-                Some(model_index) => model_index,
-                _ => instance.get_tex_index(&t),
-            },
+            Some(t) if !t.is_empty() => instance.find(&t.to_lowercase())?,
             _ => 0,
         };
         cells.iter().find_map(|c| {
@@ -357,118 +330,26 @@ impl Layer {
             (found == target).then(|| [c.x, c.y, c.z])
         })
     }
-    /** Search at i position in d direction until tile of type is located, fail if search limit amount reached */
+    /// The first cell holding `tile` (as `first_among`) stepping by `dx, dy,
+    /// dz` from a cell, which isn't looked at itself, `limit` steps at most.
     pub fn first_tile(
         &self,
-        instance: &WorldInstance,
+        instance: &Names,
         tile: Option<String>,
-        mut ix: i32,
-        mut iy: i32,
-        mut iz: i32,
+        x: i32,
+        y: i32,
+        z: i32,
         dx: i32,
         dy: i32,
         dz: i32,
         limit: u32,
     ) -> Option<[i32; 3]> {
-        if limit == 0 {
+        let (from, step) = (ivec3(x, y, z), ivec3(dx, dy, dz));
+        if step == IVec3::ZERO {
             return None;
         }
-        if dx == 0 && dy == 0 && dz == 0 {
-            return None;
-        }
-        let target = match tile {
-            Some(t) => {
-                if t.len() == 0 {
-                    0
-                } else {
-                    match instance.get_model_index(&t) {
-                        Some(model_index) => model_index,
-                        _ => instance.get_tex_index(&t),
-                    }
-                }
-            }
-            _ => 0,
-        };
-        // let target = if tlen == 0 {
-        //     0
-        // } else {
-        //     match instance.get_model_index(&tile) {
-        //         Some(model_index) => model_index,
-        //         _ => instance.get_tex_index(&tile),
-        //     }
-        // };
-        let mut rx = ix.div_euclid(CHUNK_SIZE);
-        let mut ry = iy.div_euclid(CHUNK_SIZE);
-        let mut rz = iz.div_euclid(CHUNK_SIZE);
-        let sx = rx * CHUNK_SIZE;
-        let sy = ry * CHUNK_SIZE;
-        let sz = rz * CHUNK_SIZE;
-
-        let mut px = (ix - sx) as u16;
-        let mut py = (iy - sy) as u16;
-        let mut pz = (iz - sz) as u16;
-
-        let mut i = 0;
-
-        loop {
-            if i > limit {
-                return None;
-            }
-            let key = format!("{}:{}:{}", rx, ry, rz);
-            match self.chunks.get(&key) {
-                Some(c) => match c.first_tile(
-                    target, px, py, pz, &mut ix, &mut iy, &mut iz, dx, dy, dz, &mut i, limit,
-                ) {
-                    (None, Some(t)) => {
-                        // if we hit a chunk boundary
-                        rx += t[0] as i32;
-                        ry += t[1] as i32;
-                        rz += t[2] as i32;
-                        px = (ix - (rx * CHUNK_SIZE)) as u16;
-                        py = (iy - (ry * CHUNK_SIZE)) as u16;
-                        pz = (iz - (rz * CHUNK_SIZE)) as u16;
-                    }
-                    (Some(t), _) => {
-                        return Some([t[0], t[1], t[2]]);
-                    }
-                    (None, None) => return None,
-                },
-                None => {
-                    if target == 0 {
-                        return Some([ix, iy, iz]);
-                    }
-
-                    rx += dx;
-                    ry += dy;
-                    rz += dz;
-                    if dx != 0 {
-                        ix += dx * CHUNK_SIZE;
-                    }
-                    if dy != 0 {
-                        iy += dy * CHUNK_SIZE;
-                    }
-                    if dz != 0 {
-                        iz += dz * CHUNK_SIZE;
-                    }
-                    i += CHUNK_SIZE as u32;
-                }
-            };
-        }
-        // loop
-        // match self.get_chunk(ix, iy, iz) {
-        //     Some(c) => {
-        //         let index = ((((ix.rem_euclid(CHUNK_SIZE) * CHUNK_SIZE)
-        //             + iy.rem_euclid(CHUNK_SIZE))
-        //             * CHUNK_SIZE)
-        //             + iz.rem_euclid(CHUNK_SIZE)) as usize;
-        //         if c.cells[index].0 > 0 {
-        //             Some(c.cells[index])
-        //         } else {
-        //             None
-        //         }
-        //     }
-        //     _ => None,
-        // }
+        let cells: Vec<IVec3> = (1..=limit as i32).map(|i| from + step * i).collect();
+        self.first_among(instance, tile, &cells)
     }
 
     /** If a chunk exists */
@@ -616,24 +497,6 @@ pub fn chunks_below(chunk: &Chunk) -> Vec<IVec3> {
         .collect()
 }
 
-/// Direct (non-channel) solid-tile query against an externally-held chunk
-/// map — identical logic to `Layer::is_tile`, but usable against any
-/// `FxHashMap<String, Chunk>` snapshot rather than `Layer`'s own private
-/// storage (which only exists on the world's dedicated thread). Used by the
-/// collision system's hot path (`ent_manager.rs`) to avoid a `TileCommand`
-/// channel round-trip per query — see `guide/hit.md`.
-pub fn is_tile_in(chunks: &FxHashMap<String, Chunk>, ix: i32, iy: i32, iz: i32) -> bool {
-    match chunks.get(&chunk_key(ix, iy, iz)) {
-        Some(c) => {
-            let index = ((((ix.rem_euclid(CHUNK_SIZE) * CHUNK_SIZE) + iy.rem_euclid(CHUNK_SIZE))
-                * CHUNK_SIZE)
-                + iz.rem_euclid(CHUNK_SIZE)) as usize;
-            c.cells[index].0 > 0
-        }
-        None => false,
-    }
-}
-
 pub struct Chunk {
     pub dirty: bool,
     pub cells: [(u32, u8); (CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE) as usize],
@@ -666,63 +529,6 @@ impl Chunk {
         self.cells = [(0, 0); (CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE) as usize];
     }
 
-    /** Chunk based first tile linear search. Do not pass a 0,0,0 direction or we're just wasting time */
-    pub fn first_tile(
-        &self,
-        target: u32,
-        x: u16,
-        y: u16,
-        z: u16,
-        ox: &mut i32,
-        oy: &mut i32,
-        oz: &mut i32,
-        dx: i32,
-        dy: i32,
-        dz: i32,
-        current_iterator: &mut u32,
-        limit: u32,
-    ) -> (Option<[i32; 3]>, Option<[i8; 3]>) {
-        let i = current_iterator;
-        let mut ix = x as i32;
-        let mut iy = y as i32;
-        let mut iz = z as i32;
-
-        loop {
-            if *i >= limit {
-                return (None, None);
-            }
-            *i += 1;
-            ix += dx;
-            *ox += dx;
-            if ix < 0 {
-                return (None, Some([-1, 0, 0]));
-            }
-            if ix >= CHUNK_SIZE as i32 {
-                return (None, Some([1, 0, 0]));
-            }
-            iy += dy;
-            *oy += dy;
-            if iy < 0 {
-                return (None, Some([0, -1, 0]));
-            }
-            if iy >= CHUNK_SIZE as i32 {
-                return (None, Some([0, 1, 0]));
-            }
-            iz += dz;
-            *oz += dz;
-            if iz < 0 {
-                return (None, Some([0, 0, -1]));
-            }
-            if iz >= CHUNK_SIZE as i32 {
-                return (None, Some([0, 0, 1]));
-            }
-
-            let index = ((((ix * CHUNK_SIZE as i32) + iy) * CHUNK_SIZE as i32) + iz) as usize;
-            if self.cells[index].0 == target {
-                return (Some([*ox, *oy, *oz]), None);
-            }
-        }
-    }
 }
 
 pub struct LayerModel {
@@ -774,9 +580,9 @@ mod batch_tests {
     /// across chunk borders and below zero.
     #[test]
     fn a_batch_matches_single_sets() {
-        let instance = WorldInstance::new(0);
+        let mut names = Names::default();
         let mut b = TileBatch::default();
-        let mut one = Layer::new();
+        let mut one = Layer::default();
         for (i, pos) in [
             ivec3(0, 0, 0),
             ivec3(31, 31, 31),
@@ -791,10 +597,10 @@ mod batch_tests {
             let name = if i == 5 { "" } else { "plain" };
             let n = b.name(name).unwrap();
             b.cells.push((n, i as u8, pos));
-            one.set_tile(&instance, &name.to_string(), i as u8, pos.x, pos.y, pos.z);
+            one.set_tile(names.number(name), i as u8, pos.x, pos.y, pos.z);
         }
-        let mut all = Layer::new();
-        assert_eq!(all.set_tiles(&instance, &b), 6);
+        let mut all = Layer::default();
+        assert_eq!(all.set_tiles(&mut names, &b), 6);
         assert_eq!(all.chunks.len(), one.chunks.len());
         for (key, chunk) in &one.chunks {
             let other = all.chunks.get(key).expect("the same chunks");
@@ -814,19 +620,18 @@ mod bounds_tests {
     /// tile, across chunks and below zero, and none for an empty world.
     #[test]
     fn bounds_hold_every_tile() {
-        let instance = WorldInstance::new(0);
-        let mut layer = Layer::new();
+        let mut names = Names::default();
+        let mut layer = Layer::default();
         assert_eq!(layer.bounds(), None);
-        let plain = "plain".to_string();
         for p in [ivec3(-33, 5, 64), ivec3(40, -2, 3), ivec3(0, 0, 0)] {
-            layer.set_tile(&instance, &plain, 0, p.x, p.y, p.z);
+            layer.set_tile(names.number("plain"), 0, p.x, p.y, p.z);
         }
         assert_eq!(
             layer.bounds(),
             Some((ivec3(-33, -2, 0), ivec3(74, 8, 65)))
         );
         // a cleared cell no longer counts, though its chunk stays
-        layer.set_tile(&instance, &String::new(), 0, -33, 5, 64);
+        layer.set_tile(0, 0, -33, 5, 64);
         assert_eq!(layer.bounds(), Some((ivec3(0, -2, 0), ivec3(41, 3, 4))));
     }
 }
@@ -835,37 +640,18 @@ mod bounds_tests {
 mod chunk_key_tests {
     use super::*;
 
-    /// The collision system's `is_tile_in` reads an externally-held chunk
-    /// map keyed the same way `Layer`'s own `chunks` field is — this pins
-    /// that the key format and cell index formula haven't drifted apart.
+    /// A cell below zero or past the first chunk is found again by every way
+    /// of looking, and its neighbours aren't.
     #[test]
-    fn is_tile_in_matches_the_div_euclid_chunk_key_convention() {
-        let mut chunks: FxHashMap<String, Chunk> = FxHashMap::default();
-        // A tile well outside chunk 0 — CHUNK_SIZE (32) away plus a bit, so
-        // it lands in a different chunk than the origin.
-        let (ix, iy, iz) = (40, 3, -5);
-        let key = chunk_key(ix, iy, iz);
-        assert_eq!(key, "1:0:-1", "sanity check on the expected chunk coords");
-
-        let mut chunk = Chunk::new(key.clone(), 32, 0, -32);
-        let local_index = ((((ix.rem_euclid(CHUNK_SIZE) * CHUNK_SIZE) + iy.rem_euclid(CHUNK_SIZE))
-            * CHUNK_SIZE)
-            + iz.rem_euclid(CHUNK_SIZE)) as usize;
-        chunk.cells[local_index] = (7, 0);
-        chunks.insert(key, chunk);
-
-        assert!(
-            is_tile_in(&chunks, ix, iy, iz),
-            "the solid cell must be found"
-        );
-        assert!(
-            !is_tile_in(&chunks, ix + 1, iy, iz),
-            "a neighboring air cell must not be"
-        );
-        assert!(
-            !is_tile_in(&chunks, 0, 0, 0),
-            "a tile in an unloaded chunk must default to false, not panic"
-        );
+    fn a_far_cell_is_where_it_was_put() {
+        assert_eq!(chunk_key(40, 3, -5), "1:0:-1");
+        let mut layer = Layer::default();
+        layer.set_tile(7, 0, 40, 3, -5);
+        assert!(layer.is_tile(40, 3, -5));
+        assert!(!layer.is_tile(41, 3, -5));
+        assert!(!layer.is_tile(0, 0, 0), "nor in a chunk there isn't");
+        let all = layer.solid(IVec3::splat(i32::MIN), IVec3::splat(i32::MAX));
+        assert_eq!(all, [ivec3(40, 3, -5)]);
     }
 }
 

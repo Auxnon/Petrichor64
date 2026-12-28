@@ -48,7 +48,7 @@ impl Collider {
     }
 
     /// World-space axis-aligned bounding box `(min, max)` of this collider —
-    /// used to enumerate candidate tiles for `EntManager::hit_cell`.
+    /// used to look up candidate tiles (`hit::cell`).
     pub fn aabb(&self) -> (Vec3, Vec3) {
         match self {
             Collider::Box { center, half } => (*center - *half, *center + *half),

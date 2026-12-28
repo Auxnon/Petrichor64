@@ -78,8 +78,7 @@ impl ModelManager {
             name: "plane".to_string(),
             index_count: plane_index_data.len(),
             data: None,
-            // PLANE is never used for model-collider bounds — sprite entities
-            // (asset == "plane") collide via a scale/size-derived cylinder.
+            // a sprite has no box to collide with (`hit::Boxes`)
             bounds_min: Vec3::ZERO,
             bounds_max: Vec3::ZERO,
             #[cfg(feature = "headed")]
@@ -375,7 +374,7 @@ impl ModelManager {
                         );
 
                         world.index_model(bundle_id, &mesh.base_name, Rc::clone(&mesh));
-                        // world.index_texture_alias(bundle_id, name, direct)
+                        self.rig.boxes.set(&mesh.base_name, mesh.bounds());
                         self.owners.insert(mesh.base_name.clone(), bundle_id);
                         self.DICTIONARY
                             .insert(mesh.base_name.clone(), Rc::clone(&mesh));
@@ -392,6 +391,7 @@ impl ModelManager {
                                     ),
                                 );
                                 world.index_model(bundle_id, &m.base_name, Rc::clone(&m));
+                                self.rig.boxes.set(&m.base_name, m.bounds());
                                 self.owners.insert(m.base_name.clone(), bundle_id);
                                 self.DICTIONARY.insert(m.base_name.clone(), Rc::clone(&m));
                             }
@@ -400,6 +400,7 @@ impl ModelManager {
                                 &format!("multi-model {} stored as {}", i, m.name),
                             );
                             world.index_model(bundle_id, &m.name, Rc::clone(&m));
+                            self.rig.boxes.set(&m.name, m.bounds());
                             self.owners.insert(m.name.clone(), bundle_id);
                             self.DICTIONARY.insert(m.name.clone(), m);
                         }
@@ -769,6 +770,7 @@ impl ModelManager {
         self.DICTIONARY.clear();
         self.sources.clear();
         self.owners.clear();
+        self.rig.boxes.clear();
         self.DICTIONARY
             .insert("cube".to_string(), self.cube_model());
         self.DICTIONARY
@@ -787,6 +789,7 @@ impl ModelManager {
         for name in mine {
             self.owners.remove(&name);
             self.DICTIONARY.remove(&name);
+            self.rig.boxes.remove(&name);
         }
         self.sources.retain(|_, (b, _)| *b != id);
         self.DICTIONARY
@@ -1220,6 +1223,26 @@ pub struct ModelSkin {
     pub verts: Vec<crate::skeleton::SkinVertex>,
     #[cfg(feature = "headed")]
     pub buf: wgpu::Buffer,
+}
+
+impl Model {
+    /// Its box in its own space, low and high corner.
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        (self.bounds_min, self.bounds_max)
+    }
+}
+
+/// The built-in cube's box, which every textured cube has too.
+pub fn cube_box() -> (Vec3, Vec3) {
+    static CUBE: std::sync::OnceLock<(Vec3, Vec3)> = std::sync::OnceLock::new();
+    *CUBE.get_or_init(|| compute_bounds(&create_cube(16).0))
+}
+
+/// The box a model built from these points will have, packed as its vertices
+/// will be: for `mod()`, on the Lua thread.
+pub fn bounds_of(points: &[[f32; 3]]) -> (Vec3, Vec3) {
+    let packed: Vec<Vertex> = points.iter().map(|p| vertexx(*p, [0; 3], [0.; 2])).collect();
+    compute_bounds(&packed)
 }
 
 /// Model-local-space AABB from raw vertex positions — `Vertex._pos` is packed

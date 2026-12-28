@@ -4,7 +4,7 @@ use crate::fx::{DriveShape, FilterKind};
 use crate::lua_define::SoundSender;
 use crate::root::Core;
 /// A bundle's line to its world thread.
-pub type WorldSender = Sender<(TileCommand, SyncSender<TileResponse>)>;
+pub use crate::world::WorldSender;
 #[cfg(feature = "silt")]
 #[allow(unused_imports)]
 use crate::silt_str::{lstr, LStr, TableStr};
@@ -21,7 +21,6 @@ use crate::{
     model::{ModelPacket, TextureStyle},
     pad::Pad,
     pool::LocalPool,
-    tile::Chunk,
     types::{GlobalMap, ValueMap},
     world::{TileCommand, TileResponse, World},
 };
@@ -753,7 +752,7 @@ pub fn init_lua_sys<'a, 'gc>(
     // Host → cart messages for `host.recv` (shared with `Core`).
     host_inbox: crate::host::HostInbox,
     main_pitcher: Pitcher,
-    world_sender: Sender<(TileCommand, SyncSender<TileResponse>)>,
+    world_sender: WorldSender,
     gui_in: Rc<RefCell<GuiMorsel>>,
     // main_rast: Rc<RefCell<LuaImg>>,
     // sky_rast: Rc<RefCell<LuaImg>>,
@@ -1341,6 +1340,9 @@ function abtn(button) end"
 
     let pitcher = main_pitcher.clone();
     let ent_counter2 = ent_counter.clone();
+    // every entity this VM makes, for the collision queries
+    let live_ents = crate::hit::Ents::default();
+    let made = live_ents.clone();
     lua!(
         "make",
         move |vm,
@@ -1378,6 +1380,7 @@ function abtn(button) end"
 
             // match pitcher.send(MainCommmand::Spawn(asset, x, y, z, s.unwrap_or(1.), 1, tx)) {
 
+            made.add(wrapper.clone());
             match pitcher.send((bundle_id, MainCommmand::Spawn(wrapper_clone))) {
                 Ok(_) => {}
                 Err(_) => return Err(static_err("Unable to create entity")),
@@ -1405,6 +1408,7 @@ function make(asset, x, y, z, scale) end"
 
     // single usage method for entity duplication only means it's not listed
     let pitcher = main_pitcher.clone();
+    let made = live_ents.clone();
     vm_init.register_native_function(mc_in, "_make", move |_v, _mc, ud: Value| {
         // lent: Arc<std::sync::Mutex<LuaEnt>>
         // MARK required 1
@@ -1414,6 +1418,7 @@ function make(asset, x, y, z, scale) end"
             if lb.is_type::<LuaEnt>() {
                 let l2 = lb.clone();
                 *ent_counter2.lock() += 1;
+                made.add(l2.clone());
                 match pitcher.send((bundle_id, MainCommmand::Spawn(l2))) {
                     Ok(_) => {}
                     Err(_) => return Err(context_err("Unable to create entity")),
@@ -1779,13 +1784,14 @@ function gour(on) end"
                         "r30" => 2u8,
                         _ => return Err(static_err("chip: unknown code (want r00/r43/r30)")),
                     };
+                    VM_CHIP.with(|c| c.set(id));
                     lua_err!(pitcher.send((bundle_id, MainCommmand::SetChip(id))));
                     Ok(Value::Nil)
                 }
                 None => {
                     let (tx, rx) = sync_channel::<u8>(1);
                     lua_err!(pitcher.send((bundle_id, MainCommmand::GetChip(tx))));
-                    let name = match rx.recv().unwrap_or(0) {
+                    let name = match rx.recv().unwrap_or_else(|_| VM_CHIP.with(|c| c.get())) {
                         1 => "r43",
                         2 => "r30",
                         _ => "r00",
@@ -1813,13 +1819,14 @@ function chip(code) end"
                         "grille" => 2u8,
                         _ => return Err(static_err("mon: unknown code (want lcd/slot/grille)")),
                     };
+                    VM_MONITOR.with(|c| c.set(id));
                     lua_err!(pitcher.send((bundle_id, MainCommmand::SetMonitor(id))));
                     Ok(Value::Nil)
                 }
                 None => {
                     let (tx, rx) = sync_channel::<u8>(1);
                     lua_err!(pitcher.send((bundle_id, MainCommmand::GetMonitor(tx))));
-                    let name = match rx.recv().unwrap_or(0) {
+                    let name = match rx.recv().unwrap_or_else(|_| VM_MONITOR.with(|c| c.get())) {
                         1 => "slot",
                         2 => "grille",
                         _ => "lcd",
@@ -1839,9 +1846,8 @@ function mon(code) end"
     // a function, not a colon method (`ent1:hit(ent2)` as originally asked):
     // silt-lua's native-call plumbing (`NativeReturn`) isn't reachable from
     // outside the crate, so a `LuaEnt` userdata method has no way to bridge
-    // to a channel-backed native and get its return value back — only fire-
-    // and-forget (the `copy`->`_make` pattern) works there. A plain function
-    // has full pitcher access like any other native, so that's the shape.
+    // to a native and get its return value back — only fire-and-forget (the
+    // `copy`->`_make` pattern) works there. So it's a plain function.
     // A pick's hit as the table `app.pick` and `hit.pick` return.
     macro_rules! pick_table {
         ($vm:expr, $mc:expr, $hit:expr) => {{
@@ -1905,27 +1911,27 @@ function hit.pick(x, y) end",
         &mut hit
     );
 
-    let pitcher = main_pitcher.clone();
+    // The collision queries (`hit.rs`): the entities, the tiles and the models'
+    // boxes are all on this thread's side, so none of them waits on main.
+    macro_rules! hit_table {
+        ($vm:expr, $mc:expr, $hit:expr $(, $key:literal = $val:expr)*) => {{
+            let hit: crate::collide::Hit = $hit;
+            let mut t = $vm.raw_table();
+            $( t.set_str($mc, $key, $val); )*
+            let n = hit.normal.to_array().map(|v| v as f64);
+            t.set_str($mc, "normal", $vm.table_from_array($mc, n));
+            t.set_str($mc, "depth", hit.depth as f64);
+            $vm.wrap_table($mc, t)
+        }};
+    }
+
+    let (ents, boxes) = (live_ents.clone(), rig.clone());
     lua_lib!(
         "all",
         move |vm, mc, _: ()| {
-            let (tx, rx) = sync_channel::<Vec<(u64, u64, f32, f32, f32, f32)>>(1);
-            lua_err!(pitcher.send((bundle_id, MainCommmand::HitAll(tx))));
-            let hits = rx.recv().unwrap_or_default();
-            let out: Vec<Value> = hits
+            let out: Vec<Value> = crate::hit::all(&ents, &boxes.boxes)
                 .into_iter()
-                .map(|(a, b, nx, ny, nz, depth)| {
-                    let mut t = vm.raw_table();
-                    t.set_str(mc, "a", a as f64);
-                    t.set_str(mc, "b", b as f64);
-                    t.set_str(
-                        mc,
-                        "normal",
-                        vm.table_from_array(mc, [nx as f64, ny as f64, nz as f64]),
-                    );
-                    t.set_str(mc, "depth", depth as f64);
-                    vm.wrap_table(mc, t)
-                })
+                .map(|(a, b, h)| hit_table!(vm, mc, h, "a" = a as f64, "b" = b as f64))
                 .collect();
             Ok(vm.table_from_array(mc, out))
         },
@@ -1936,29 +1942,15 @@ function hit.all() end",
         &mut hit
     );
 
-    let pitcher = main_pitcher.clone();
+    let (ents, boxes, tiles) = (live_ents.clone(), rig.clone(), world_sender.clone());
     lua_lib!(
         "cell",
         move |vm, mc, id: u64| {
-            let (tx, rx) = sync_channel::<Vec<(i32, i32, i32, f32, f32, f32, f32)>>(1);
-            lua_err!(pitcher.send((bundle_id, MainCommmand::HitCell(id, tx))));
-            let hits = rx.recv().unwrap_or_default();
-            let out: Vec<Value> = hits
+            let out: Vec<Value> = crate::hit::cell(&ents, &boxes.boxes, &tiles, id)
                 .into_iter()
-                .map(|(ix, iy, iz, nx, ny, nz, depth)| {
-                    let mut t = vm.raw_table();
-                    t.set_str(
-                        mc,
-                        "tile",
-                        vm.table_from_array(mc, [ix as f64, iy as f64, iz as f64]),
-                    );
-                    t.set_str(
-                        mc,
-                        "normal",
-                        vm.table_from_array(mc, [nx as f64, ny as f64, nz as f64]),
-                    );
-                    t.set_str(mc, "depth", depth as f64);
-                    vm.wrap_table(mc, t)
+                .map(|(p, h)| {
+                    let p = vm.table_from_array(mc, p.to_array().map(|v| v as f64));
+                    hit_table!(vm, mc, h, "tile" = p)
                 })
                 .collect();
             Ok(vm.table_from_array(mc, out))
@@ -1971,30 +1963,15 @@ function hit.cell(id) end",
         &mut hit
     );
 
-    let pitcher = main_pitcher.clone();
+    let (ents, boxes) = (live_ents.clone(), rig.clone());
     lua_lib!(
         "grid",
         move |vm, mc, id: u64| {
-            let (tx, rx) = sync_channel::<Vec<(u64, i32, i32, i32, f32, f32, f32, f32)>>(1);
-            lua_err!(pitcher.send((bundle_id, MainCommmand::HitGrid(id, tx))));
-            let hits = rx.recv().unwrap_or_default();
-            let out: Vec<Value> = hits
+            let out: Vec<Value> = crate::hit::grid(&ents, &boxes.boxes, id)
                 .into_iter()
-                .map(|(owner, ix, iy, iz, nx, ny, nz, depth)| {
-                    let mut t = vm.raw_table();
-                    t.set_str(mc, "owner", owner as f64);
-                    t.set_str(
-                        mc,
-                        "tile",
-                        vm.table_from_array(mc, [ix as f64, iy as f64, iz as f64]),
-                    );
-                    t.set_str(
-                        mc,
-                        "normal",
-                        vm.table_from_array(mc, [nx as f64, ny as f64, nz as f64]),
-                    );
-                    t.set_str(mc, "depth", depth as f64);
-                    vm.wrap_table(mc, t)
+                .map(|(owner, p, h)| {
+                    let p = vm.table_from_array(mc, p.to_array().map(|v| v as f64));
+                    hit_table!(vm, mc, h, "owner" = owner as f64, "tile" = p)
                 })
                 .collect();
             Ok(vm.table_from_array(mc, out))
@@ -2052,42 +2029,23 @@ function hit.ray(name, from, ...) end",
         &mut hit
     );
 
-    let pitcher = main_pitcher.clone();
+    let boxes = rig.clone();
     lua_lib!(
         "pair",
-        move |vm, mc, (ud_a, ud_b): (Value, Value)| {
-            let extract = |ud: Value| -> Option<UserDataWrapper> {
-                if let Value::UserData(lent) = ud {
-                    let lb = lent.borrow();
-                    if lb.is_type::<LuaEnt>() {
-                        return Some(lb.clone());
-                    }
-                }
-                None
+        move |vm, mc, (a, b): (Value, Value)| {
+            let collider = |v: Value| {
+                let Value::UserData(ent) = v else { return None };
+                let ent = ent.borrow();
+                ent.downcast_ref::<LuaEnt, _, _>(|l| Ok(crate::hit::collider_for(l, &boxes.boxes)))
+                    .ok()
             };
-            let a = match extract(ud_a) {
-                Some(w) => w,
-                None => return Err(context_err("hit.pair expects two entities")),
+            let (Some(a), Some(b)) = (collider(a), collider(b)) else {
+                return Err(context_err("hit.pair expects two entities"));
             };
-            let b = match extract(ud_b) {
-                Some(w) => w,
-                None => return Err(context_err("hit.pair expects two entities")),
-            };
-            let (tx, rx) = sync_channel::<Option<(f32, f32, f32, f32)>>(1);
-            lua_err!(pitcher.send((bundle_id, MainCommmand::HitPair(a, b, tx))));
-            match rx.recv() {
-                Ok(Some((nx, ny, nz, depth))) => {
-                    let mut t = vm.raw_table();
-                    t.set_str(
-                        mc,
-                        "normal",
-                        vm.table_from_array(mc, [nx as f64, ny as f64, nz as f64]),
-                    );
-                    t.set_str(mc, "depth", depth as f64);
-                    Ok(vm.wrap_table(mc, t))
-                }
-                _ => Ok(Value::Nil),
-            }
+            Ok(match crate::collide::test(&a, &b) {
+                Some(h) => hit_table!(vm, mc, h),
+                None => Value::Nil,
+            })
         },
         "Pairwise collision test between two entities: nil or {normal={x,y,z}, depth=n}",
         "
@@ -3088,10 +3046,7 @@ function dimg(path, max) end"
     );
 
     let pitcher = main_pitcher.clone();
-    let tiles = world_sender.clone();
-    let tile_named = std::rc::Rc::new(std::cell::RefCell::new(
-        std::collections::HashSet::<String>::new(),
-    ));
+    let boxes = rig.clone();
     lua!(
             "mod",
             move |vm,mc, (asset, tval): (String, Value)| {
@@ -3108,24 +3063,12 @@ function dimg(path, max) end"
                 let t=if let Value::Table(t)=tval{t.borrow()}else{return 
 
                                 Err(static_err("mod: pass 'name', data to set, or 'search' to list"));};
-                // Name the model to this app's tiles now, on the channel tile()
-                // uses: the model itself reaches the main thread later, and a
-                // tile() placed in between found no model by that name and drew
-                // the fallback texture instead. The main thread's own mapping,
-                // when the model lands, reuses this index. Once per name: a
-                // tool rebuilding a mesh every frame asks only the first time.
-                let low = asset.to_lowercase();
-                if tile_named.borrow_mut().insert(low.clone()) {
-                    let (mtx, mrx) = sync_channel::<TileResponse>(1);
-                    // On the web the worker's world reads its line only after
-                    // this call returns: waiting would never end.
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if tiles.send((TileCommand::MapModel(low), mtx)).is_ok() {
-                        let _ = mrx.recv();
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    let _ = (tiles.send((TileCommand::MapModel(low), mtx)), mrx);
-                }
+                // Its box goes in now, so a `hit` on the next line has it:
+                // the model itself reaches the main thread later.
+                let send = |m: ModelPacket| {
+                    boxes.boxes.set(&m.asset.to_lowercase(), crate::model::bounds_of(&m.vecs));
+                    pitcher.send((bundle_id, MainCommmand::Model(Box::new(m))))
+                };
 
                 if let Some(built) = mesh_from_table(&t, vm, mc) {
                     let (mut mesh, names) = built.map_err(static_err)?;
@@ -3142,9 +3085,7 @@ function dimg(path, max) end"
                         textures = tri_tex.iter().map(|&i| names[i as usize].clone()).collect();
                         mesh = soup;
                     }
-                    lua_err!(pitcher.send((
-                        bundle_id,
-                        MainCommmand::Model(Box::new(ModelPacket {
+                    lua_err!(send(ModelPacket {
                             asset,
                             textures,
                             vecs: mesh.pos,
@@ -3153,8 +3094,7 @@ function dimg(path, max) end"
                             uvs: mesh.uv,
                             style: TextureStyle::Tri,
                             sender: tx,
-                        })),
-                    )));
+                        }));
                     return Ok(lstr(mc, "Building model in polygon mode"));
                 }
 
@@ -3199,10 +3139,7 @@ function dimg(path, max) end"
                             Some(textures) => {
                                 // let tt=Vec::<String>::from_lua(tex, vm, mc);
                                 // let tt: Vec<String>= textures.clone().
-                                lua_err!(pitcher.send((
-                                    bundle_id,
-                                    MainCommmand::Model(
-                                        Box::new(ModelPacket{
+                                lua_err!(send(ModelPacket {
                                             asset,
                                             textures,
                                             vecs:v,
@@ -3211,9 +3148,7 @@ function dimg(path, max) end"
                                             uvs:uv,
                                             style:TextureStyle::Quad,
                                             sender:tx,
-                                        })
-                                    )),
-                                ));
+                                        }));
                             }
                             _ => {
                                 // No texture given: build with the engine's fallback
@@ -3223,9 +3158,7 @@ function dimg(path, max) end"
                                 // it, then fall through to Ok — so the model was never
                                 // built and Lua was told it had been, which looks
                                 // exactly like a camera pointing the wrong way.
-                                lua_err!(pitcher.send((
-                                    bundle_id,
-                                    MainCommmand::Model(Box::new(ModelPacket {
+                                lua_err!(send(ModelPacket {
                                         asset,
                                         textures: vec![crate::texture::DEFAULT_TEX.to_string()],
                                         vecs: v,
@@ -3234,8 +3167,7 @@ function dimg(path, max) end"
                                         uvs: uv,
                                         style: TextureStyle::Quad,
                                         sender: tx,
-                                    }))
-                                )));
+                                    }));
                             }
                         }
                         Ok(lstr(mc, "Building model in quad mode"))
@@ -3251,10 +3183,7 @@ function dimg(path, max) end"
                                     let norms =  ordered_list::<[f32; 3]>(&t,"n",vm,mc).unwrap_or_default();
                                     match ordered_list::<String>(&t,"t",vm,mc) {
                                         Some(textures) => {
-                                            lua_err!( pitcher.send((
-                                                bundle_id,
-                                                MainCommmand::Model(
-                                                    Box::new(ModelPacket{
+                                            lua_err!( send(ModelPacket {
                                                     asset,
                                                     textures,
                                                     vecs,
@@ -3262,17 +3191,13 @@ function dimg(path, max) end"
                                                     inds,
                                                     uvs,
                                                     style:TextureStyle::Tri,
-                                                    sender:tx})
-                                                ),
-                                            )));
+                                                    sender:tx}));
                                             return Ok(lstr(mc, "Building model in vert mode"))
                                         }
                                         _ => {
                                             // Same fallback as the quad form: a mesh
                                             // without a texture is still a mesh.
-                                            lua_err!(pitcher.send((
-                                                bundle_id,
-                                                MainCommmand::Model(Box::new(ModelPacket{
+                                            lua_err!(send(ModelPacket {
                                                     asset,
                                                     textures: vec![crate::texture::DEFAULT_TEX.to_string()],
                                                     vecs,
@@ -3280,9 +3205,7 @@ function dimg(path, max) end"
                                                     inds,
                                                     uvs,
                                                     style: TextureStyle::Tri,
-                                                    sender: tx})
-                                                ),
-                                            )));
+                                                    sender: tx}));
                                             return Ok(lstr(mc, "Building model in vert mode"))
                                         }
                                     }
@@ -3294,6 +3217,7 @@ function dimg(path, max) end"
                                     Some(texture) => {
                                         if texture.len() > 0 {
                                             let t = texture[0].clone();
+                                            boxes.boxes.set(&asset, crate::model::cube_box());
                                             lua_err!(pitcher.send((
                                                 bundle_id,
                                                 MainCommmand::Make(
@@ -6352,8 +6276,8 @@ pub fn key_unmatch(u: usize) -> Option<char> {
 }
 
 /// What a VM's natives send their `MainCommmand`s with. Natively the plain
-/// channel; in the web worker a channel that hands the commands main must
-/// answer to the page's reply buffer (`ask::Pitcher`).
+/// channel; in the web worker one that turns each command into what goes to
+/// the page (`ask::cross`).
 #[cfg(not(target_arch = "wasm32"))]
 pub type Pitcher = Sender<MainPacket>;
 #[cfg(target_arch = "wasm32")]
@@ -6401,28 +6325,6 @@ pub enum MainCommmand {
     /// (aperture-grille CRT). See `guide/mon.md`.
     SetMonitor(u8),
     GetMonitor(SyncSender<u8>),
-    /// Pairwise collision test between two entity snapshots (`ent:hit(ent2)`'s
-    /// backing call — see `guide/hit.md`). `Some((nx,ny,nz,depth))` if they
-    /// overlap, `None` otherwise. Takes snapshots rather than ids because the
-    /// two entities may not even be in the same bundle as the caller.
-    HitPair(
-        UserDataWrapper,
-        UserDataWrapper,
-        SyncSender<Option<(f32, f32, f32, f32)>>,
-    ),
-    /// The O(n²)-avoided batch query behind `hit.all()`: every currently-
-    /// overlapping ent-vs-ent pair in the sender's bundle.
-    HitAll(SyncSender<Vec<(u64, u64, f32, f32, f32, f32)>>),
-    /// Every solid tile entity `id`'s collider currently overlaps — backs
-    /// `hit.cell(id)`.
-    HitCell(u64, SyncSender<Vec<(i32, i32, i32, f32, f32, f32, f32)>>),
-    /// Every hit between entity `id`'s collider and any *other* entity's
-    /// tile grid (see `src/tile_grid.rs`, `guide/hit.md`) — backs
-    /// `hit.grid(id)`.
-    HitGrid(
-        u64,
-        SyncSender<Vec<(u64, i32, i32, i32, f32, f32, f32, f32)>>,
-    ),
     Make(Vec<String>, SyncSender<u8>),
     Anim(String, Vec<String>, u32),
     // Spawn(Arc<std::sync::Mutex<LuaEnt>>),
@@ -6437,7 +6339,7 @@ pub enum MainCommmand {
     BundleDropped(BundleResources),
     Load(String),
     Subload(String, bool),
-    WorldSync(Vec<Chunk>, bool),
+    WorldSync(crate::world::TileChanges),
     /// `tset(...)`: tiles that mesh together on the dual grid.
     Tileset(crate::tileset::TilesetDef),
     /// Microphone capture. `Some(id)` starts a capture of `secs` seconds into
@@ -6742,130 +6644,9 @@ pub fn hex_rgba(c: [u8; 4]) -> String {
     format!("{:02x}{:02x}{:02x}{:02x}", c[0], c[1], c[2], c[3])
 }
 
-/// Translate a VM→host command into the serializable worker message for the
-/// wasm postMessage bridge (§4b). The worker drains its local MainPacket channel
-/// after each dispatched message and posts the results to the main thread.
-///
-/// Only the fire-and-forget subset is mapped: `Cam`, `Globals`, `LoopComplete`,
-/// `AsyncError`, `Spawn`, and `Model`/`Make` (the `mod` native sends a reply
-/// channel but never reads it, so they're acked here and forwarded). Blocking
-/// request/response commands (GetImg/GetGlobal/Read/Write/Die — they
-/// carry a SyncSender that is read) and host-internal
-/// ones return `None` and are handled in the read-back phase. Compiled on all
-/// targets so a new `MainCommmand` variant or `VmToHost` change is type-checked
-/// everywhere, not just on wasm.
-#[allow(dead_code)]
-pub fn main_command_to_host(cmd: MainCommmand) -> Option<crate::worker_protocol::VmToHost> {
-    use crate::worker_protocol::{ValueWire, VmToHost};
-    match cmd {
-        MainCommmand::Cam(pos, rot, ortho) => Some(VmToHost::Cam {
-            pos: pos.map(|v| [v.x, v.y, v.z]),
-            rot: rot.map(|v| [v.x, v.y]),
-            ortho,
-        }),
-        MainCommmand::Light(dir, color, ambient, sky, ground, shape, pos, range, angle) => {
-            Some(VmToHost::Light {
-                dir: dir.map(|v| [v.x, v.y, v.z]),
-                color: color.map(|v| [v.x, v.y, v.z]),
-                ambient,
-                sky: sky.map(|v| [v.x, v.y, v.z]),
-                ground: ground.map(|v| [v.x, v.y, v.z]),
-                shape,
-                pos: pos.map(|v| [v.x, v.y, v.z]),
-                range,
-                angle,
-            })
-        }
-        MainCommmand::Fog(v) => Some(VmToHost::Fog([v.x, v.y, v.z, v.w])),
-        MainCommmand::Tileset(def) => Some(VmToHost::Tileset(def)),
-        MainCommmand::MouseGrab(on) => Some(VmToHost::MouseGrab(on)),
-        MainCommmand::Globals(table) => Some(VmToHost::Globals(
-            table
-                .iter()
-                .map(|(k, v)| (k.clone(), ValueWire::from(v)))
-                .collect(),
-        )),
-        MainCommmand::LoopComplete(m) => Some(VmToHost::LoopComplete {
-            gui: m.gui,
-            sky: m.sky,
-        }),
-        MainCommmand::AsyncError(s) => Some(VmToHost::Error(s)),
-        MainCommmand::HostSend(s) => Some(VmToHost::Host(s)),
-        MainCommmand::HostCall(k, v) => Some(VmToHost::Call(k, v)),
-        MainCommmand::SetImg(name, img, _tx) => {
-            let (w, h) = img.dimensions();
-            Some(VmToHost::SetImg {
-                name,
-                w,
-                h,
-                px: img.into_raw(),
-            })
-        }
-        MainCommmand::SetImgPart(name, x, y, img) => {
-            let (w, h) = img.dimensions();
-            Some(VmToHost::SetImgPart {
-                name,
-                x,
-                y,
-                w,
-                h,
-                px: img.into_raw(),
-            })
-        }
-        MainCommmand::Spawn(wrapper) => wrapper
-            .downcast_ref::<crate::lua_ent::LuaEnt, _, _>(|lent| Ok(lent.clone()))
-            .ok()
-            .map(VmToHost::Spawn),
-        MainCommmand::Model(m) => {
-            // Nobody waits on the ack (see the `mod` native).
-            let _ = m.sender.send(0);
-            let ModelPacket {
-                asset,
-                textures,
-                vecs,
-                norms,
-                inds,
-                uvs,
-                style,
-                ..
-            } = *m;
-            Some(VmToHost::Model {
-                asset,
-                textures,
-                vecs,
-                norms,
-                inds,
-                uvs,
-                style,
-            })
-        }
-        MainCommmand::Make(m, tx) => {
-            let _ = tx.send(0);
-            Some(VmToHost::Make(m))
-        }
-        // The presets live on main, which the VM can't ask synchronously, so the
-        // worker answers chip()/mon() with the last preset it set. A preset from
-        // the script header (applied on main at load) reads as r00/lcd here.
-        MainCommmand::SetChip(id) => {
-            VM_CHIP.with(|c| c.set(id));
-            Some(VmToHost::Chip(id))
-        }
-        MainCommmand::GetChip(tx) => {
-            let _ = tx.send(VM_CHIP.with(|c| c.get()));
-            None
-        }
-        MainCommmand::SetMonitor(id) => {
-            VM_MONITOR.with(|c| c.set(id));
-            Some(VmToHost::Monitor(id))
-        }
-        MainCommmand::GetMonitor(tx) => {
-            let _ = tx.send(VM_MONITOR.with(|c| c.get()));
-            None
-        }
-        _ => None,
-    }
-}
-
+// The last presets this VM set, for `chip()` and `mon()` where main can't be
+// asked (the drop-in web build). One set by the script header is main's alone,
+// and reads as r00/lcd there.
 thread_local! {
     static VM_CHIP: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     static VM_MONITOR: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };

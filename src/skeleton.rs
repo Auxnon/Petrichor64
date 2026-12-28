@@ -700,6 +700,8 @@ pub struct Rig {
     pub chunks: crate::chnk::Bank,
     /// The cart's saved slots, for `pull` (`stow.rs`).
     pub saves: crate::stow::Saves,
+    /// How big each model is, for the Lua threads' colliders (`hit.rs`).
+    pub boxes: crate::hit::Boxes,
     /// The web worker's copy of main's textures, for `tex('name')`.
     pub textures: crate::texture::Mirror,
 }

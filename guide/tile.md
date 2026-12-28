@@ -13,7 +13,7 @@ tile()                          -- clear them all
 What comes first says what the call does: a name (or a region or a
 [chnk](#chnk), below) sets, a number reads, `nil` clears.
 
-Set a cube or defined model in the world at a position x,y,z. The provided asset string will first check for a model with the matching name that was either preloaded or defined by the the script before this method was called. If this it will then check for a texture that was preloaded or defined by script. If it only finds a texture it will create a cube textured on each side with the image.
+Set a cube or defined model in the world at a position x,y,z. The asset is the name of a model, preloaded or defined by the script, or of a texture, which makes a cube with the image on each side. A name that is both is the model. It may be defined after the tile is placed: the tile changes to it then.
 
 Regardless of the asset chosen it will place it within the world with 0 rotation applied. If you desire a different orientation it's limited to facing 1 of 6 directions by providing a 4th integer to the command
 

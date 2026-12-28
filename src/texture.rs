@@ -426,7 +426,7 @@ impl TexManager {
                     first = p.clone();
                     first_complete = true;
                 }
-                let index_key = world.index_texture(bundle_id, key.clone(), p);
+                world.index_texture(bundle_id, &key, p);
 
                 // log(format!(
                 //     "made tile tex {} at {} {} {} {}",
@@ -439,13 +439,7 @@ impl TexManager {
                             match r.get(&n) {
                                 Some(name) => {
                                     self.dictionary.insert(name.clone(), p);
-                                    if index_key > 0 {
-                                        world.index_texture_alias(
-                                            bundle_id,
-                                            name.clone(),
-                                            index_key,
-                                        );
-                                    }
+                                    world.index_texture(bundle_id, name, p);
                                 }
                                 _ => {}
                             };
@@ -503,7 +497,7 @@ impl TexManager {
             &format!("sort_image name {} pos {} tile_size {}", name, pos, is_tile),
         );
         self.dictionary.insert(name.clone(), pos);
-        world.index_texture(bundle_id, name, pos);
+        world.index_texture(bundle_id, &name, pos);
     }
 
     /** Load image from a buffer, likely from a game bin, zip or game image zip */

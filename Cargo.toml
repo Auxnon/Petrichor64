@@ -83,7 +83,8 @@ ws=["dep:tungstenite"]
 # `wasm` marks a wasm build (drop-in, CDN-friendly, no shared memory). NOT in
 # default — native builds must never enable it. tokio/tokio-util are non-optional
 # now (needed by async_zip on both targets), so this pulls no deps itself.
-wasm=["audio", "ws"]
+# silt reads its clocks (`os.clock`, `os.time`, `clock`) from JavaScript.
+wasm=["audio", "ws", "silt-lua?/js-clock"]
 # The browser's main-thread audio scheduler, used only if the AudioWorklet path
 # fails to start. Enabled by web/index.html (so normal web builds have it) rather
 # than by `wasm` itself, because cargo features only ever add: folding it into

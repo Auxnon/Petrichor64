@@ -7,8 +7,8 @@ _every solid tile an entity's collider currently overlaps_
 function hit.cell(id)
 ```
 
-The ent-vs-tile collision query — reads the world grid directly (no per-tile
-round trip), so it's cheap to call every frame for a moving entity. Returns an
+The ent-vs-tile collision query — looks through the world's tiles in one go,
+so it's cheap to call every frame for a moving entity. Returns an
 array of `{tile, normal, depth}`:
 
 - `tile` — `{x, y, z}`, the solid tile's integer grid coordinates.

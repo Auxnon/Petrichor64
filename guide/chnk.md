@@ -20,8 +20,7 @@ nothing to do with the world's own storage chunks. Three ways to get one:
   leaves the world alone there. `''` cells clear what they land on.
 - `chnk(x, y, z, w, h, d)` copies the box `w` by `h` by `d` (each 1 if left
   out) whose lowest corner is `x,y,z` out of the world. Empty cells are copied
-  as cleared, so placing it puts back exactly what was there. Not on the web
-  yet.
+  as cleared, so placing it puts back exactly what was there.
 - `chnk('cave')` gets `assets/cave.chunk`, loaded with the game's other
   assets (and packed with them into a `.game.png`). `nil` if there's none.
 
@@ -102,4 +101,4 @@ end
 app.chnk(chnk({ "grass" }), 4, 2, 0) -- one tile, placed in the app
 ```
 
-Not on the web yet, like copying a box out of a world.
+Not on the web yet: there the app's tiles are in another worker.

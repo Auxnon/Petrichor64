@@ -53,6 +53,7 @@ mod gltf_io;
 #[cfg(feature = "headed")]
 mod gpu_loss;
 mod gui;
+mod hit;
 pub mod host;
 #[cfg(feature = "headed")]
 mod instance;
@@ -281,6 +282,9 @@ pub struct App {
     /// How many skeletons have been forwarded to the worker (skeleton::Rig::take_new).
     #[cfg(target_arch = "wasm32")]
     skeletons_sent: usize,
+    /// Which of main's model boxes have been (`hit::Boxes::since`).
+    #[cfg(target_arch = "wasm32")]
+    boxes_sent: u64,
     /// Whether the worker has been told how its sound commands travel — given the
     /// worklet's command lane, or told none is coming. Settled once per session.
     #[cfg(all(target_arch = "wasm32", feature = "audio"))]
@@ -343,6 +347,8 @@ impl Default for App {
             worker_gui_size: [0, 0],
             #[cfg(target_arch = "wasm32")]
             skeletons_sent: 0,
+            #[cfg(target_arch = "wasm32")]
+            boxes_sent: 0,
             #[cfg(all(target_arch = "wasm32", feature = "audio"))]
             sound_lane_settled: false,
             #[cfg(target_arch = "wasm32")]
@@ -1274,6 +1280,7 @@ impl ApplicationHandler for App {
                 }
                 self.worker_inited = false;
                 self.skeletons_sent = 0;
+                self.boxes_sent = 0;
                 *self.pending_bundle.borrow_mut() = None;
                 // The cart's files as the tools left them, else fetched again.
                 let name = self.web.cart.clone().unwrap_or("game".into());
@@ -1370,6 +1377,12 @@ impl ApplicationHandler for App {
                                 });
                             if !skeletons.is_empty() {
                                 w.post(&HostToVm::Skeletons(skeletons));
+                            }
+                            let boxes = self.inst.as_ref().map_or(vec![], |i| {
+                                i.core.model_manager.rig.boxes.since(&mut self.boxes_sent)
+                            });
+                            if !boxes.is_empty() {
+                                w.post(&HostToVm::Boxes(boxes));
                             }
                             let chunks: Vec<_> =
                                 self.inst.as_ref().map(|i| &i.core).map_or(vec![], |c| {
@@ -1489,6 +1502,12 @@ impl ApplicationHandler for App {
                             .map_or(0., |c| c.model_manager.rig.clock());
                         if !new_skeletons.is_empty() {
                             w.post(&HostToVm::Skeletons(new_skeletons));
+                        }
+                        let boxes = self.inst.as_ref().map_or(vec![], |i| {
+                            i.core.model_manager.rig.boxes.since(&mut self.boxes_sent)
+                        });
+                        if !boxes.is_empty() {
+                            w.post(&HostToVm::Boxes(boxes));
                         }
                         // `app.swap`'s swap, ahead of the next loop.
                         if let Some((name, old, new)) =
@@ -3670,6 +3689,10 @@ impl Core {
             &mut self.loggy,
             self.global.debug,
         );
+        self.model_manager
+            .rig
+            .boxes
+            .set(&name.to_lowercase(), crate::model::bounds_of(&un.pos));
         let mesh = crate::gltf_io::MeshData {
             pos: un.pos,
             norm,
@@ -3989,7 +4012,10 @@ impl Core {
                     self.ent_manager.each_ent(|eref| {
                         let _ = eref.with_mut(|l| {
                             if l.get_id() == id {
-                                if let Some(new) = lent.take() {
+                                if let Some(mut new) = lent.take() {
+                                    if let (Some(g), Some(old)) = (&mut new.grid, &l.grid) {
+                                        g.take_over(old);
+                                    }
                                     *l = new;
                                 }
                             }
@@ -4079,29 +4105,19 @@ impl Core {
                 #[cfg(feature = "headed")]
                 self.ent_manager.retain_ents(|id| !ids.contains(&id));
             }
-            VmToHost::WorldSync { chunks, dropped } => {
+            VmToHost::WorldSync { names, chunks, dropped } => {
                 // Worker sent dirty tile chunks; mesh them into GPU chunk models.
                 #[cfg(feature = "headed")]
-                {
-                    let chunks: Vec<crate::tile::Chunk> =
-                        chunks.into_iter().map(|c| c.into_chunk()).collect();
-                    self.world.process_sync(
-                        &self.gfx.device,
-                        id,
-                        chunks,
+                self.world.process_sync(
+                    &self.gfx.device,
+                    id,
+                    crate::world::TileChanges {
+                        names,
+                        chunks: chunks.into_iter().map(|c| c.into_chunk()).collect(),
                         dropped,
-                        &self.model_manager,
-                    );
-                }
-            }
-            VmToHost::MapTex { name, index } => {
-                // Resolve the tile-texture name to its atlas uv and record it so
-                // process_sync can look up chunk cells by their int index.
-                #[cfg(feature = "headed")]
-                {
-                    let uv = self.tex_manager.get_tex(&name);
-                    self.world.set_local_tex(id, name, index, uv);
-                }
+                    },
+                    &self.model_manager,
+                );
             }
             VmToHost::Tileset(def) => {
                 #[cfg(feature = "headed")]
@@ -4309,57 +4325,6 @@ impl Core {
                 }
                 MainCommmand::GetMonitor(tx) => {
                     self.log_check(tx.send(self.global.monitor));
-                }
-                MainCommmand::HitPair(a, b, tx) => {
-                    let ca = a
-                        .downcast_ref::<crate::lua_ent::LuaEnt, _, _>(|l| {
-                            Ok(crate::ent_manager::collider_for(l, &self.model_manager))
-                        })
-                        .ok();
-                    let cb = b
-                        .downcast_ref::<crate::lua_ent::LuaEnt, _, _>(|l| {
-                            Ok(crate::ent_manager::collider_for(l, &self.model_manager))
-                        })
-                        .ok();
-                    let result = match (ca, cb) {
-                        (Some(ca), Some(cb)) => crate::collide::test(&ca, &cb)
-                            .map(|h| (h.normal.x, h.normal.y, h.normal.z, h.depth)),
-                        _ => None,
-                    };
-                    self.log_check(tx.send(result));
-                }
-                MainCommmand::HitAll(tx) => {
-                    let hits = self
-                        .ent_manager
-                        .hit_all(id, &self.model_manager)
-                        .into_iter()
-                        .map(|(a, b, h)| (a, b, h.normal.x, h.normal.y, h.normal.z, h.depth))
-                        .collect();
-                    self.log_check(tx.send(hits));
-                }
-                MainCommmand::HitCell(entity_id, tx) => {
-                    let hits = self
-                        .ent_manager
-                        .hit_cell(id, &self.model_manager, &self.world, entity_id)
-                        .into_iter()
-                        .map(|(ix, iy, iz, h)| {
-                            (ix, iy, iz, h.normal.x, h.normal.y, h.normal.z, h.depth)
-                        })
-                        .collect();
-                    self.log_check(tx.send(hits));
-                }
-                MainCommmand::HitGrid(entity_id, tx) => {
-                    let hits = self
-                        .ent_manager
-                        .hit_grid(id, &self.model_manager, entity_id)
-                        .into_iter()
-                        .map(|(owner, ix, iy, iz, h)| {
-                            (
-                                owner, ix, iy, iz, h.normal.x, h.normal.y, h.normal.z, h.depth,
-                            )
-                        })
-                        .collect();
-                    self.log_check(tx.send(hits));
                 }
                 MainCommmand::GetImg(s, tx) => {
                     #[cfg(feature = "headed")]
@@ -5012,13 +4977,12 @@ impl Core {
                 }
                 MainCommmand::Reload() => crate::command::reload(self, id),
 
-                MainCommmand::WorldSync(chunks, dropped) => {
+                MainCommmand::WorldSync(changes) => {
                     self.world.process_sync(
                         #[cfg(feature = "headed")]
                         &self.gfx.device,
                         id,
-                        chunks,
-                        dropped,
+                        changes,
                         &self.model_manager,
                     );
                 }

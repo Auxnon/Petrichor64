@@ -1,10 +1,10 @@
 use std::{
-    collections::{hash_map::Entry, HashMap},
+    collections::hash_map::Entry,
     rc::Rc,
-    sync::mpsc::{channel, sync_channel, Sender, SyncSender},
+    sync::mpsc::{sync_channel, Sender, SyncSender},
 };
 
-use glam::{ivec3, ivec4, vec4, IVec3, IVec4, Vec4};
+use glam::{ivec3, ivec4, IVec3, IVec4, Vec4};
 use rustc_hash::FxHashMap;
 #[cfg(feature = "headed")]
 use wgpu::Device;
@@ -16,12 +16,6 @@ use crate::{
     tile::{apron_in, chunk_key, chunks_below, Chunk, ChunkModel, Layer, LayerModel},
     tileset::{TilesetDef, Tilesets},
 };
-
-/*
-texture index of 0 is air and not rendered
-texture index of 1 is "plain" and unmodifies texture
-2..N is any texture index in the atlas
-*/
 
 pub enum TileCommand {
     // Make((String, String, String, String, String, String, String)),
@@ -51,10 +45,8 @@ pub enum TileCommand {
     /** Apply a mobility score for a block type */
     MapScore(String, u32),
     //WFC()
-    /** Apply a texture string and it's vector uv map to our hash and create new index within the world if it doesn't exist*/
-    MapTex(String, u32),
-    /** Apply a model string and it's arc<model> to our hash and create new index within the world if it doesn't exist*/
-    MapModel(String),
+    /// The cells between two corners (both counted) that hold a tile.
+    Solid(IVec3, IVec3),
     Clear(),
     Destroy(),
     Stats(),
@@ -62,187 +54,234 @@ pub enum TileCommand {
 
 pub enum TileResponse {
     Success(bool),
-    Mapped(u32),
-    /// As `Mapped`, for a name tiles were already set by.
-    Known(u32),
     Found(Option<(String, u8)>),
-    Chunks(Vec<Chunk>, bool),
     Location(Option<[i32; 3]>),
+    Cells(Vec<IVec3>),
     Grabbed(Result<crate::chnk::Chnk, String>),
     /// Low corner and size of the box every tile fits in, `None` for no tiles.
     Bounds(Option<(IVec3, IVec3)>),
 }
 
-pub struct WorldInstance {
-    pub bundle_id: u8,
-    /** a really basic UUID, just incrementing from 0..n is fine internally, can we even go higher then 4294967295 (2^32 -1 is u32 max)?*/
-    #[allow(non_snake_case)]
-    pub COUNTER: u32,
-    /** map our texture strings to their integer value for fast lookup and 3d grid insertion*/
-    #[allow(non_snake_case)]
-    pub INT_TEX_DICTIONARY: HashMap<String, u32>,
-    #[allow(non_snake_case)]
-    pub INT_TEX_REVERSE_DICTIONARY: HashMap<u32, String>,
-    // pub INT_TEX_MAP: FxHashMap<u32, Vec4>,
-    #[allow(non_snake_case)]
-    pub INT_MODEL_DICTIONARY: HashMap<String, u32>,
-    #[allow(non_snake_case)]
-    pub INT_MODEL_REVERSE_DICTIONARY: HashMap<u32, String>,
-    // pub INT_MODEL_MAP: FxHashMap<u32, Arc<OnceCell<Model>>>,
+/// The numbers a bundle's tiles store instead of their names, one per name in
+/// the order they were first used; 0 is air. A name's number never changes and
+/// says nothing about what the name is: main decides that when it meshes
+/// (`Mapper`), so a tile can be set before its texture or model has loaded.
+#[derive(Default)]
+pub struct Names {
+    numbers: FxHashMap<String, u32>,
+    names: Vec<String>,
+    /// How many of `names` main has been told of (`TileChanges::names`).
+    told: usize,
 }
 
-impl WorldInstance {
-    pub fn new(bundle_id: u8) -> WorldInstance {
-        WorldInstance {
-            bundle_id,
-            COUNTER: 2,
-            INT_TEX_DICTIONARY: HashMap::new(),
-            INT_TEX_REVERSE_DICTIONARY: HashMap::new(),
-            // INT_TEX_MAP: FxHashMap::default(),
-            INT_MODEL_DICTIONARY: HashMap::new(),
-            INT_MODEL_REVERSE_DICTIONARY: HashMap::new(),
-            // INT_MODEL_MAP: FxHashMap::default(),
+impl Names {
+    /// The name's number, a new one if it has none. `""` is air.
+    pub fn number(&mut self, name: &str) -> u32 {
+        if name.is_empty() {
+            return 0;
         }
-    }
-
-    /** return texture numerical index from a given texture name */
-    pub fn get_tex_index(&self, str: &String) -> u32 {
-        match self.INT_TEX_DICTIONARY.get(str) {
-            Some(n) => n.clone(),
-            _ => 1,
+        if let Some(n) = self.numbers.get(name) {
+            return *n;
         }
-    }
-    /** return texture uv coordinates and numerical index from a given texture name */
-    // pub fn get_tex_and_index(str: &String) {}
-
-    /** Create a simple numerical key for our texture and uv and map it, returning that numerical key*/
-    fn index_texture(&mut self, key: String) -> u32 {
-        let ind = self.COUNTER;
-        self.INT_TEX_DICTIONARY.insert(key.clone(), ind);
-        self.INT_TEX_REVERSE_DICTIONARY.insert(ind, key);
-        self.COUNTER += 1;
-        ind
+        self.names.push(name.to_string());
+        let n = self.names.len() as u32;
+        self.numbers.insert(name.to_string(), n);
+        n
     }
 
-    /// Map a tile texture name to an int index if not already mapped, returning
-    /// `Some(index)` when newly assigned (so a caller like the wasm worker can
-    /// sync the mapping to the main thread), or `None` if already mapped.
-    pub fn ensure_tex(&mut self, name: &str) -> Option<u32> {
-        if self.INT_TEX_DICTIONARY.contains_key(name) {
-            None
-        } else {
-            Some(self.index_texture(name.to_string()))
-        }
+    /// The name's number if a tile has ever been set by it.
+    pub fn find(&self, name: &str) -> Option<u32> {
+        self.numbers.get(name).copied()
     }
 
-    /// A tile is being set by a name that may be a texture main hasn't
-    /// mapped yet (`tex` doesn't wait, so a `tile` right after it gets here
-    /// first). Give the name its index now: the cell keeps it, and main's
-    /// `MapTex` finds it and supplies the uv.
-    pub fn expect_tex(&mut self, name: &str) {
-        if !name.is_empty() && !self.INT_MODEL_DICTIONARY.contains_key(name) {
-            self.ensure_tex(name);
-        }
+    pub fn name(&self, number: u32) -> Option<&String> {
+        self.names.get((number as usize).checked_sub(1)?)
     }
 
-    /** We already had a numerical key created in a previous index_texture call and want to add another String->u32 translation*/
-    fn index_texture_direct(&mut self, key: String, index: u32) {
-        self.INT_TEX_DICTIONARY.insert(key, index);
+    /// The names numbered since the last call.
+    fn untold(&mut self) -> Vec<(String, u32)> {
+        let from = std::mem::replace(&mut self.told, self.names.len());
+        (from..self.names.len())
+            .map(|i| (self.names[i].clone(), i as u32 + 1))
+            .collect()
+    }
+}
+
+/// What a tile world tells main, on every platform: `MainCommmand::WorldSync`
+/// natively, `VmToHost::WorldSync` from the web's worker.
+#[derive(Default)]
+pub struct TileChanges {
+    /// Names new to main, with the numbers the chunks hold them by.
+    pub names: Vec<(String, u32)>,
+    /// Whole chunks to mesh again.
+    pub chunks: Vec<Chunk>,
+    /// Everything before these chunks is gone.
+    pub dropped: bool,
+}
+
+/// A bundle's tiles: what a `TileCommand` is about. Natively a thread owns one
+/// (`World::init`); on the web the VM's own worker does (`WorldSender`).
+#[derive(Default)]
+pub struct TileWorld {
+    layer: Layer,
+    names: Names,
+}
+
+impl TileWorld {
+    /// What main has to hear, or `None` when nothing changed since last time.
+    pub fn changes(&mut self) -> Option<TileChanges> {
+        let c = TileChanges {
+            names: self.names.untold(),
+            chunks: self.layer.get_dirty(),
+            dropped: std::mem::take(&mut self.layer.dropped),
+        };
+        (c.dropped || !c.chunks.is_empty() || !c.names.is_empty()).then_some(c)
     }
 
-    /** return model numerical index from a given model name */
-    pub fn get_model_index(&self, str: &String) -> Option<u32> {
-        match self.INT_MODEL_DICTIONARY.get(str) {
-            Some(u) => {
-                // log(format!("🟢ye we got {} from {}", u, str));
-                Some(u.clone())
+    /// Do what `cmd` asks. `None` for the writes, which nothing waits on.
+    pub fn answer(&mut self, cmd: TileCommand) -> Option<TileResponse> {
+        Some(match cmd {
+            TileCommand::Set(tiles) => {
+                for (name, v) in tiles {
+                    // v = ivec4(rot, x, y, z)
+                    let kind = self.names.number(&name.to_lowercase());
+                    self.layer.set_tile(kind, v.x as u8, v.y, v.z, v.w);
+                }
+                return None;
             }
-            None => None,
-        }
-    }
-    pub fn get_model_by_index(&self, index: u32) -> Option<String> {
-        match self.INT_MODEL_REVERSE_DICTIONARY.get(&index) {
-            Some(u) => Some(u.clone()),
-            None => None,
-        }
-    }
-    pub fn get_tex_by_index(&self, index: u32) -> Option<String> {
-        match self.INT_TEX_REVERSE_DICTIONARY.get(&index) {
-            Some(u) => Some(u.clone()),
-            None => None,
-        }
-    }
-
-    /** Create a simple numerical key for our model and map it, returning that numerical key.
-     * A name already mapped keeps its key: `mod()` maps it from the Lua thread
-     * ahead of the model, and tiles placed meanwhile already hold that key. */
-    fn index_model(&mut self, key: String) -> u32 {
-        if let Some(ind) = self.INT_MODEL_DICTIONARY.get(&key) {
-            return *ind;
-        }
-        let ind = self.COUNTER;
-        self.INT_MODEL_DICTIONARY.insert(key.clone(), ind);
-        self.INT_MODEL_REVERSE_DICTIONARY.insert(ind, key);
-        self.COUNTER += 1;
-        ind
-    }
-    pub fn stats(&self) {
-        println!("++World_Instance_{}---------------------", self.bundle_id);
-        self.INT_TEX_DICTIONARY.iter().for_each(|(k, v)| {
-            println!("---tex2int {}->{}", k, v);
-        });
-        self.INT_MODEL_DICTIONARY.iter().for_each(|(k, v)| {
-            println!("---model2int {}->{}", k, v);
-        });
+            TileCommand::Fill(batch) => {
+                self.layer.set_tiles(&mut self.names, &batch);
+                return None;
+            }
+            TileCommand::Place(chnk, at) => {
+                self.layer.place(&mut self.names, &chnk, at);
+                return None;
+            }
+            TileCommand::Grab(at, size) => {
+                TileResponse::Grabbed(self.layer.grab(&self.names, at, size))
+            }
+            TileCommand::Bounds => TileResponse::Bounds(self.layer.bounds()),
+            TileCommand::Is(t) => TileResponse::Success(self.layer.is_tile(t.x, t.y, t.z)),
+            TileCommand::Solid(lo, hi) => TileResponse::Cells(self.layer.solid(lo, hi)),
+            TileCommand::Drop(v) => {
+                self.layer.drop_chunk(v.x, v.y, v.z);
+                TileResponse::Success(true)
+            }
+            TileCommand::Clear() | TileCommand::Destroy() => {
+                self.layer.destroy_it_all();
+                TileResponse::Success(true)
+            }
+            TileCommand::Stats() => {
+                for (i, name) in self.names.names.iter().enumerate() {
+                    println!("---tile2int {}->{}", name, i + 1);
+                }
+                self.layer.stats();
+                TileResponse::Success(true)
+            }
+            TileCommand::Get(t) => {
+                TileResponse::Found(self.layer.get_tile(&self.names, t.x, t.y, t.z))
+            }
+            TileCommand::First(tile, pos, dir, limit) => {
+                TileResponse::Location(self.layer.first_tile(
+                    &self.names, tile, pos.x, pos.y, pos.z, dir.x, dir.y, dir.z, limit,
+                ))
+            }
+            TileCommand::Along(tile, cells) => {
+                TileResponse::Location(self.layer.first_among(&self.names, tile, &cells))
+            }
+            // the owner's own business (`changes`), or never built
+            TileCommand::Check() | TileCommand::Path(..) | TileCommand::MapScore(..) => {
+                return None
+            }
+        })
     }
 }
+
+type WorldPacket = (TileCommand, SyncSender<TileResponse>);
+
+/// Where the natives send their tile commands: the world's thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub type WorldSender = Sender<WorldPacket>;
+
+/// Where the natives send their tile commands on the web: straight into the
+/// worker's own tiles. The answer is in the receiver before `send` returns, so
+/// a native that waits for it works as it does natively. (A channel here would
+/// be read by this same thread, after the native, which would wait forever.)
+/// Reply channels need room for one, as nobody is receiving yet.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+pub struct WorldSender(std::sync::Arc<std::sync::Mutex<TileWorld>>);
+
+#[cfg(target_arch = "wasm32")]
+impl WorldSender {
+    pub fn new() -> Self {
+        WorldSender(Default::default())
+    }
+
+    pub fn world(&self) -> std::sync::MutexGuard<'_, TileWorld> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn send(&self, (cmd, reply): WorldPacket) -> Result<(), std::sync::mpsc::SendError<WorldPacket>> {
+        if let Some(answer) = self.world().answer(cmd) {
+            let _ = reply.try_send(answer);
+        }
+        Ok(())
+    }
+}
+
+/// What a bundle's tiles look like: its textures and models by name, and by the
+/// number its chunks hold them by. The bundle's loaders fill the first two and
+/// its tile world the numbers (`TileChanges::names`), in either order.
+#[derive(Default)]
 pub struct Mapper {
+    /// Name -> number, for every name tiles were set by.
+    numbers: FxHashMap<String, u32>,
+    uvs: FxHashMap<String, Vec4>,
+    models: FxHashMap<String, Rc<Model>>,
+    /// The same two by number, which is what meshing looks up. A name that is
+    /// both is the model.
     tex_map: FxHashMap<u32, Vec4>,
     model_map: FxHashMap<u32, Rc<Model>>,
-    /// tile texture name -> its int index, so tilesets can name their members
-    tex_names: FxHashMap<String, u32>,
     tilesets: Tilesets,
 }
+
 impl Mapper {
-    pub fn new() -> Mapper {
-        Mapper {
-            tex_map: FxHashMap::default(),
-            model_map: FxHashMap::default(),
-            tex_names: FxHashMap::default(),
-            tilesets: Tilesets::default(),
+    fn number(&mut self, name: String, n: u32) {
+        if let Some(uv) = self.uvs.get(&name) {
+            self.tex_map.insert(n, *uv);
         }
+        if let Some(m) = self.models.get(&name) {
+            self.model_map.insert(n, Rc::clone(m));
+        }
+        self.numbers.insert(name, n);
     }
-    // pub fn get_tex(&self, index: u32) -> Vec4{
-    //     match self.tex_map.get(&index){
-    //         Some(v) => v.clone(),
-    //         None => vec4(0.0, 0.0, 1.0, 1.0),
-    //     }
-    // }
-    // pub fn get_model(&self, index: u32) -> Rc<Model>{
-    //     match self.model_map.get(&index){
-    //         Some(v) => v.clone(),
-    //         None => Rc::new(Model::new()),
-    //     }
-    // }
-    // pub fn set_tex(&mut self, index: u32, uv: Vec4){
-    //     self.tex_map.insert(index, uv);
-    // }
-    // pub fn set_model(&mut self, index: u32, model: Rc<Model>){
-    //     self.model_map.insert(index, model);
-    // }
+
+    /// True if tiles were already out by this name, looking otherwise.
+    fn texture(&mut self, name: String, uv: Vec4) -> bool {
+        let n = self.numbers.get(&name).copied();
+        self.uvs.insert(name, uv);
+        n.is_some_and(|n| self.tex_map.insert(n, uv) != Some(uv))
+    }
+
+    /// True if tiles were already out by this name before it had a model. (A
+    /// model built again leaves them until their chunk changes: a tool may
+    /// build one every frame.)
+    fn model(&mut self, name: String, model: Rc<Model>) -> bool {
+        let n = self.numbers.get(&name).copied();
+        self.models.insert(name, Rc::clone(&model));
+        n.is_some_and(|n| self.model_map.insert(n, model).is_none())
+    }
 }
+
 pub struct World {
     layers: FxHashMap<u8, LayerModel>,
-    pub senders: FxHashMap<u8, Sender<(TileCommand, SyncSender<TileResponse>)>>,
+    pub senders: FxHashMap<u8, WorldSender>,
     pub local_mappers: FxHashMap<u8, Mapper>,
     /// A read-only mirror of every chunk synced from the world thread so far,
     /// per bundle — built for free out of the existing `WorldSync`/
-    /// `process_sync` pipeline (already runs every frame for mesh rebuilds).
-    /// The collision system reads this directly instead of round-tripping a
-    /// `TileCommand` through the world thread's channel per query — see
-    /// `tile::is_tile_in` and `guide/hit.md`. May lag the world thread's true
-    /// state by up to one `Check()` cycle; fine for collision, which already
-    /// re-checks every frame.
+    /// `process_sync` pipeline, for meshing one again without asking for it. May
+    /// lag the world thread's true state by up to one `Check()` cycle.
     pub tile_mirror: FxHashMap<u8, FxHashMap<String, Chunk>>,
     /// Tiles an overlay has hidden (`app.hide`), emptied in their bundle's
     /// world until shown again: (bundle, cell, asset, rotation).
@@ -264,7 +303,7 @@ impl World {
             }
         }
         for mapper in self.local_mappers.values_mut() {
-            for m in mapper.model_map.values_mut() {
+            for m in mapper.models.values_mut().chain(mapper.model_map.values_mut()) {
                 *m = remap.get(m, device);
             }
         }
@@ -284,55 +323,36 @@ impl World {
         }
     }
 
-    /// Direct (non-channel) solid-tile query for a bundle's collider — reads
-    /// `tile_mirror` instead of round-tripping a `TileCommand`.
-    pub fn is_tile_local(&self, bundle_id: u8, ix: i32, iy: i32, iz: i32) -> bool {
-        match self.tile_mirror.get(&bundle_id) {
-            Some(chunks) => crate::tile::is_tile_in(chunks, ix, iy, iz),
-            None => false,
-        }
-    }
-
     pub fn make(
         &mut self,
         bundle_id: u8,
         pitcher: Sender<(u8, MainCommmand)>,
-    ) -> Sender<(TileCommand, SyncSender<TileResponse>)> {
+    ) -> WorldSender {
+        self.init_local(bundle_id);
         // On the web a bundle's tiles live in its VM worker, which syncs
         // chunks here: no world thread (none can be spawned), and nothing is
         // sent down the line this returns.
         #[cfg(target_arch = "wasm32")]
         {
             let _ = pitcher;
-            self.init_local(bundle_id);
-            return std::sync::mpsc::channel().0;
+            WorldSender::new()
         }
-        #[allow(unreachable_code)]
-        let sender = World::init(bundle_id, pitcher, self.loggy.clone());
-        self.senders.insert(bundle_id, sender.clone());
-        self.layers.insert(bundle_id, LayerModel::new());
-        self.local_mappers.insert(bundle_id, Mapper::new());
-        sender
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let sender = World::init(bundle_id, pitcher, self.loggy.clone());
+            self.senders.insert(bundle_id, sender.clone());
+            sender
+        }
     }
 
-    /// Set up a bundle's main-side world state (GPU chunk models + tex/model
-    /// mapper) WITHOUT spawning a world thread. Used on wasm, where the tile data
-    /// lives in the VM worker and only synced chunks are meshed here.
+    /// Set up what main keeps of a bundle's tiles: the chunk models and the
+    /// names' textures and models. All there is of it here on the web, where
+    /// the tiles are in the VM's worker.
     pub fn init_local(&mut self, bundle_id: u8) {
         self.layers.entry(bundle_id).or_insert_with(LayerModel::new);
         self.local_mappers
             .entry(bundle_id)
-            .or_insert_with(Mapper::new);
-    }
-
-    /// Record a tile-texture's atlas uv under its int index for a bundle's local
-    /// mapper, so `process_sync` can resolve chunk cells. Fed by the worker's
-    /// MapTex messages on wasm.
-    pub fn set_local_tex(&mut self, bundle_id: u8, name: String, index: u32, uv: glam::Vec4) {
-        if let Some(m) = self.local_mappers.get_mut(&bundle_id) {
-            m.tex_map.insert(index, uv);
-            m.tex_names.insert(name.to_lowercase(), index);
-        }
+            .or_default();
     }
 
     /// Add, replace or remove (no tiles) one of a bundle's tilesets, and
@@ -396,139 +416,36 @@ impl World {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn init(
         bundle_id: u8,
         pitcher: Sender<(u8, MainCommmand)>,
         loggy: Sender<(LogType, String)>,
-    ) -> Sender<(TileCommand, SyncSender<TileResponse>)> {
+    ) -> WorldSender {
         // add block
         // check block
         // get chunks near point
         // if is dirty, rebuild
 
-        let (sender, reciever) = channel::<(TileCommand, SyncSender<TileResponse>)>();
+        let (sender, reciever) = std::sync::mpsc::channel::<(TileCommand, SyncSender<TileResponse>)>();
 
         std::thread::spawn(move || {
-            let mut layer = Layer::new();
-            let mut instance = WorldInstance::new(bundle_id);
-
-            // let a_device = Arc::clone(&device);
-            for m in reciever {
-                match m {
-                    // (TileCommand::Make((name, t, w, n, e, s, b)), response) => {
-                    //     // log(format!("set tile {}", tiles[0].0));
-
-                    //     // crate::model::edit_cube(name, vec![t, w, n, e, s, b], a_device);
-                    //     res_handle(response.send(TileResponse::Success(true)))
-                    // }
-                    // Not answered, like `Fill`: nothing waits on it.
-                    (TileCommand::Set(tiles), _) => {
-                        instance.expect_tex(&tiles[0].0.to_lowercase());
-                        layer.set_tile(
-                            &instance,
-                            &tiles[0].0.to_lowercase(),
-                            tiles[0].1.x as u8,
-                            tiles[0].1.y as i32,
-                            tiles[0].1.z as i32,
-                            tiles[0].1.w as i32,
-                        );
-                    }
-                    (TileCommand::Fill(batch), _) => {
-                        for name in &batch.names {
-                            instance.expect_tex(name);
-                        }
-                        layer.set_tiles(&instance, &batch);
-                    }
-                    (TileCommand::Place(chnk, at), _) => {
-                        for name in &chnk.names {
-                            instance.expect_tex(name);
-                        }
-                        layer.place(&instance, &chnk, at);
-                    }
-                    (TileCommand::Grab(at, size), response) => res_handle(
-                        response.send(TileResponse::Grabbed(layer.grab(&instance, at, size))),
-                        &loggy,
-                    ),
-                    (TileCommand::Bounds, response) => res_handle(
-                        response.send(TileResponse::Bounds(layer.bounds())),
-                        &loggy,
-                    ),
-                    (TileCommand::Check(), _response) => {
-                        let chunks = layer.get_dirty();
-                        let dropped = layer.dropped;
-                        if dropped {
-                            println!("triggerd drop");
-                            layer.dropped = false;
-                        }
-                        if !chunks.is_empty() || dropped {
-                            let _ = pitcher.send((bundle_id, MainCommmand::WorldSync(chunks, dropped)));
+            let mut world = TileWorld::default();
+            for (cmd, response) in reciever {
+                match cmd {
+                    TileCommand::Check() => {
+                        if let Some(changes) = world.changes() {
+                            let _ = pitcher.send((bundle_id, MainCommmand::WorldSync(changes)));
                         }
                     }
-                    (TileCommand::Is(tile), response) => res_handle(
-                        response.send(TileResponse::Success(layer.is_tile(tile.x, tile.y, tile.z))),
-                        &loggy,
-                    ),
-                    (TileCommand::Drop(v), response) => {
-                        layer.drop_chunk(v.x as i32, v.y as i32, v.z as i32);
-                        res_handle(response.send(TileResponse::Success(true)), &loggy)
-                    }
-                    (TileCommand::Destroy(), response) => {
-                        layer.destroy_it_all();
+                    TileCommand::Destroy() => {
                         res_handle(response.send(TileResponse::Success(true)), &loggy);
                         break;
                     }
-                    (TileCommand::Clear(), response) => {
-                        layer.destroy_it_all();
-                        res_handle(response.send(TileResponse::Success(true)), &loggy);
-                    }
-                    (TileCommand::MapTex(name, direct), response) => {
-                        let mut known = false;
-                        let i = if direct <= 0 {
-                            // a tile may have asked for it first (`expect_tex`)
-                            match instance.INT_TEX_DICTIONARY.get(&name) {
-                                Some(i) => {
-                                    known = true;
-                                    *i
-                                }
-                                None => instance.index_texture(name),
-                            }
-                        } else {
-                            instance.index_texture_direct(name, direct);
-                            direct
-                        };
-                        let answer = if known {
-                            TileResponse::Known(i)
-                        } else {
-                            TileResponse::Mapped(i)
-                        };
-                        res_handle(response.send(answer), &loggy);
-                    }
-                    (TileCommand::MapModel(name), response) => {
-                        let i = instance.index_model(name);
-                        res_handle(response.send(TileResponse::Mapped(i)), &loggy);
-                    }
-                    (TileCommand::Stats(), response) => {
-                        instance.stats();
-                        layer.stats();
-                        res_handle(response.send(TileResponse::Success(true)), &loggy);
-                    }
-                    (TileCommand::Get(tile), response) => {
-                        let res =
-                            layer.get_tile(&instance, tile.x as i32, tile.y as i32, tile.z as i32);
-                        res_handle(response.send(TileResponse::Found(res)), &loggy)
-                    }
-                    (TileCommand::First(tile, pos, dir, limit), response) => {
-                        let res = layer.first_tile(
-                            &instance, tile, pos.x, pos.y, pos.z, dir.x, dir.y, dir.z, limit,
-                        );
-                        res_handle(response.send(TileResponse::Location(res)), &loggy)
-                    }
-                    (TileCommand::Along(tile, cells), response) => {
-                        let res = layer.first_among(&instance, tile, &cells);
-                        res_handle(response.send(TileResponse::Location(res)), &loggy)
-                    }
-                    _ => {
-                        todo!("world command")
+                    cmd => {
+                        if let Some(answer) = world.answer(cmd) {
+                            res_handle(response.send(answer), &loggy);
+                        }
                     }
                 }
             }
@@ -540,17 +457,25 @@ impl World {
         &mut self,
         #[cfg(feature = "headed")] device: &Device,
         bundle_id: u8,
-        chunks: Vec<Chunk>,
-        dropped: bool,
+        TileChanges { names, chunks, dropped }: TileChanges,
         model_manager: &ModelManager,
     ) {
-        if dropped && chunks.is_empty() {
+        if !names.is_empty() {
+            let mapper = self.local_mappers.entry(bundle_id).or_default();
+            for (name, n) in names {
+                mapper.number(name, n);
+            }
+        }
+        // Everything went; `chunks` is what has been set since.
+        if dropped {
             if let Some(mirror) = self.tile_mirror.get_mut(&bundle_id) {
                 mirror.clear();
             }
             if let Some(layer) = self.layers.get_mut(&bundle_id) {
                 layer.chunks.clear();
             }
+        }
+        if chunks.is_empty() {
             return;
         }
         let tilesets = self
@@ -602,7 +527,9 @@ impl World {
         };
         let tilesets = !mapper.tilesets.is_empty();
         if tilesets {
-            mapper.tilesets.resolve(&mapper.tex_names);
+            let Mapper { tilesets, numbers, model_map, .. } = mapper;
+            // a member that is a model is drawn as that
+            tilesets.resolve(|name| numbers.get(name).copied().filter(|n| !model_map.contains_key(n)));
         }
         let mut todo: Vec<(String, IVec3)> = vec![];
         for key in keys {
@@ -657,7 +584,7 @@ impl World {
     }
 
     pub fn get_chunk_models(&mut self) -> Vec<&ChunkModel> {
-        let (tx, _rx) = sync_channel::<TileResponse>(0);
+        let (tx, _rx) = sync_channel::<TileResponse>(1);
 
         // ping all instances asyncronously
         self.senders.values().for_each(|sender| {
@@ -687,7 +614,7 @@ impl World {
     }
 
     pub fn set_tile(
-        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+        sender: &WorldSender,
         t: String,
         x: i32,
         y: i32,
@@ -696,80 +623,62 @@ impl World {
     ) {
         // No wait for the world thread: its commands arrive in order, so a
         // read that follows this already sees the tile.
-        let (tx, _rx) = sync_channel::<TileResponse>(0);
+        let (tx, _rx) = sync_channel::<TileResponse>(1);
         let _ = sender.send((TileCommand::Set(vec![(t, ivec4(r as i32, x, y, z))]), tx));
     }
     /// Send a region of tiles. Doesn't wait: see `TileCommand::Fill`.
     pub fn set_tiles(
-        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+        sender: &WorldSender,
         batch: crate::tile::TileBatch,
     ) {
-        let (tx, _rx) = sync_channel::<TileResponse>(0);
+        let (tx, _rx) = sync_channel::<TileResponse>(1);
         let _ = sender.send((TileCommand::Fill(batch), tx));
     }
     /// Place a chunk. Doesn't wait: see `TileCommand::Fill`.
     pub fn place(
-        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+        sender: &WorldSender,
         chnk: std::sync::Arc<crate::chnk::Chnk>,
         at: IVec3,
     ) {
-        let (tx, _rx) = sync_channel::<TileResponse>(0);
+        let (tx, _rx) = sync_channel::<TileResponse>(1);
         let _ = sender.send((TileCommand::Place(chnk, at), tx));
     }
     /// Copy a box of the world out as a chunk.
     pub fn grab(
-        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+        sender: &WorldSender,
         at: IVec3,
         size: IVec3,
     ) -> Result<crate::chnk::Chnk, String> {
-        // The web's VM worker applies tile commands after the script has
-        // run, so nothing can be read back while it does.
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (sender, at, size);
-            return Err("chnk: reading tiles back isn't supported on the web yet".to_string());
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let (tx, rx) = sync_channel::<TileResponse>(0);
-            match sender.send((TileCommand::Grab(at, size), tx)) {
-                Ok(_) => match rx.recv() {
-                    Ok(TileResponse::Grabbed(c)) => c,
-                    _ => Err("chnk: the world didn't answer".to_string()),
-                },
-                _ => Err("chnk: the world is gone".to_string()),
-            }
+        let (tx, rx) = sync_channel::<TileResponse>(1);
+        match sender.send((TileCommand::Grab(at, size), tx)) {
+            Ok(_) => match rx.recv() {
+                Ok(TileResponse::Grabbed(c)) => c,
+                _ => Err("chnk: the world didn't answer".to_string()),
+            },
+            _ => Err("chnk: the world is gone".to_string()),
         }
     }
     /// The low corner and size of the box holding every tile, `None` when
-    /// there are none. Like `grab`, not on the web.
+    /// there are none.
     pub fn bounds(
-        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+        sender: &WorldSender,
     ) -> Result<Option<(IVec3, IVec3)>, String> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = sender;
-            return Err("reading tiles back isn't supported on the web yet".to_string());
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let (tx, rx) = sync_channel::<TileResponse>(0);
-            match sender.send((TileCommand::Bounds, tx)) {
-                Ok(_) => match rx.recv() {
-                    Ok(TileResponse::Bounds(b)) => Ok(b),
-                    _ => Err("the world didn't answer".to_string()),
-                },
-                _ => Err("the world is gone".to_string()),
-            }
+        let (tx, rx) = sync_channel::<TileResponse>(1);
+        match sender.send((TileCommand::Bounds, tx)) {
+            Ok(_) => match rx.recv() {
+                Ok(TileResponse::Bounds(b)) => Ok(b),
+                _ => Err("the world didn't answer".to_string()),
+            },
+            _ => Err("the world is gone".to_string()),
         }
     }
     pub fn drop_chunk(
-        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+        sender: &WorldSender,
         x: i32,
         y: i32,
         z: i32,
     ) {
-        let (tx, rx) = sync_channel::<TileResponse>(0);
+        let (tx, rx) = sync_channel::<TileResponse>(1);
         match sender.send((TileCommand::Drop(ivec3(x, y, z)), tx)) {
             Ok(_) => match rx.recv() {
                 Ok(TileResponse::Success(true)) => {}
@@ -780,12 +689,12 @@ impl World {
     }
 
     pub fn is_tile(
-        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+        sender: &WorldSender,
         x: i32,
         y: i32,
         z: i32,
     ) -> bool {
-        let (tx, rx) = sync_channel::<TileResponse>(0);
+        let (tx, rx) = sync_channel::<TileResponse>(1);
 
         match sender.send((TileCommand::Is(ivec3(x, y, z)), tx)) {
             Ok(_) => match rx.recv() {
@@ -799,12 +708,12 @@ impl World {
         }
     }
     pub fn get_tile(
-        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+        sender: &WorldSender,
         x: i32,
         y: i32,
         z: i32,
     ) -> Option<(String, u8)> {
-        let (tx, rx) = sync_channel::<TileResponse>(0);
+        let (tx, rx) = sync_channel::<TileResponse>(1);
 
         match sender.send((TileCommand::Get(ivec3(x, y, z)), tx)) {
             Ok(_) => match rx.recv() {
@@ -817,8 +726,16 @@ impl World {
             _ => None,
         }
     }
+    /// The cells from `lo` to `hi` (both counted) that hold a tile.
+    pub fn solid(sender: &WorldSender, lo: IVec3, hi: IVec3) -> Vec<IVec3> {
+        let (tx, rx) = sync_channel::<TileResponse>(1);
+        match sender.send((TileCommand::Solid(lo, hi), tx)).map(|_| rx.recv()) {
+            Ok(Ok(TileResponse::Cells(cells))) => cells,
+            _ => vec![],
+        }
+    }
     pub fn first_tile(
-        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+        sender: &WorldSender,
         tile: Option<String>,
         x: i32,
         y: i32,
@@ -828,7 +745,7 @@ impl World {
         dz: i32,
         limit: u32,
     ) -> Option<[i32; 3]> {
-        let (tx, rx) = sync_channel::<TileResponse>(0);
+        let (tx, rx) = sync_channel::<TileResponse>(1);
 
         match sender.send((
             TileCommand::First(tile, ivec3(x, y, z), ivec3(dx, dy, dz), limit),
@@ -849,7 +766,7 @@ impl World {
     /// starts at the point `from`, and up to `limit` cells after the one it
     /// starts in are looked at.
     pub fn ray_tile(
-        sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+        sender: &WorldSender,
         tile: Option<String>,
         from: glam::DVec3,
         dir: glam::DVec3,
@@ -859,7 +776,7 @@ impl World {
         if cells.is_empty() {
             return None;
         }
-        let (tx, rx) = sync_channel::<TileResponse>(0);
+        let (tx, rx) = sync_channel::<TileResponse>(1);
         match sender.send((TileCommand::Along(tile, cells), tx)) {
             Ok(_) => match rx.recv() {
                 Ok(TileResponse::Location(l)) => l,
@@ -870,7 +787,7 @@ impl World {
     }
 
     // pub fn make(
-    //     sender: &Sender<(TileCommand, SyncSender<TileResponse>)>,
+    //     sender: &WorldSender,
     //     name: String,
     //     t: String,
     //     b: String,
@@ -882,8 +799,8 @@ impl World {
     // }
 
     /** Clear a world instance of it's tiles and models but keep active */
-    pub fn clear_tiles(sender: &Sender<(TileCommand, SyncSender<TileResponse>)>) {
-        let (tx, rx) = sync_channel::<TileResponse>(0);
+    pub fn clear_tiles(sender: &WorldSender) {
+        let (tx, rx) = sync_channel::<TileResponse>(1);
         match sender.send((TileCommand::Clear(), tx)) {
             Ok(_) => match rx.recv() {
                 Ok(TileResponse::Success(true)) => {
@@ -898,7 +815,7 @@ impl World {
     // pub fn clear(&mut self, bundle_id: u8) {
     //     match self.senders.remove(&bundle_id) {
     //         Some(sender) => {
-    //             let (tx, rx) = sync_channel::<TileResponse>(0);
+    //             let (tx, rx) = sync_channel::<TileResponse>(1);
     //             match sender.send((TileCommand::Clear(), tx)) {
     //                 Ok(_) => match rx.recv() {
     //                     Ok(TileResponse::Success(true)) => {
@@ -920,7 +837,7 @@ impl World {
     pub fn destroy(&mut self, bundle_id: u8) {
         match self.senders.remove(&bundle_id) {
             Some(sender) => {
-                let (tx, rx) = sync_channel::<TileResponse>(0);
+                let (tx, rx) = sync_channel::<TileResponse>(1);
                 match sender.send((TileCommand::Destroy(), tx)) {
                     Ok(_) => match rx.recv() {
                         Ok(TileResponse::Success(true)) => {
@@ -943,7 +860,7 @@ impl World {
 
     /** Destroy all world instances and clear all models. End all threads*/
     pub fn destroy_it_all(&mut self) {
-        let (tx, rx) = sync_channel::<TileResponse>(0);
+        let (tx, rx) = sync_channel::<TileResponse>(1);
         let mut remaining = self.senders.len();
         for (_b, sender) in self.senders.drain() {
             match sender.send((TileCommand::Destroy(), tx.clone())) {
@@ -954,14 +871,12 @@ impl World {
                 }
             }
         }
-        // wait for all threads to end before completing function syncronously
-        for _ in rx {
-            remaining -= 1;
-            if remaining == 0 {
-                break;
-            }
-        }
+        // Wait for all threads to end. Our own `tx` goes first, so a thread
+        // that is gone already (or none at all) can't leave this waiting.
+        drop(tx);
+        for _ in rx.iter().take(remaining) {}
         self.local_mappers.clear();
+        self.tile_mirror.clear();
         self.layers.clear()
     }
 
@@ -994,147 +909,23 @@ impl World {
     //     _add_tile_model(c, texture, model, ix, iy, iz);
     // }
 
-    /** index the texture uv by name  within the world, and the world instance generates an index by name to store on it's own thread*/
-    pub fn index_texture(&mut self, bundle_id: u8, name: String, uv: Vec4) -> u32 {
-        match self.senders.get(&bundle_id) {
-            Some(sender) => {
-                let (tx, rx) = sync_channel::<TileResponse>(0);
-                match sender.send((TileCommand::MapTex(name.to_lowercase(), 0), tx)) {
-                    Ok(_) => match rx.recv() {
-                        Ok(r @ (TileResponse::Mapped(_) | TileResponse::Known(_))) => {
-                            let i = match r {
-                                TileResponse::Known(i) => {
-                                    // tiles are already out under this index,
-                                    // meshed (or about to be) without its uv
-                                    self.stale.insert(bundle_id);
-                                    i
-                                }
-                                TileResponse::Mapped(i) => i,
-                                _ => 0,
-                            };
-                            match self.local_mappers.get_mut(&bundle_id) {
-                                Some(m) => {
-                                    m.tex_map.insert(i, uv);
-                                    m.tex_names.insert(name.to_lowercase(), i);
-                                }
-                                _ => {
-                                    let _ = self.loggy.send((
-                                        LogType::WorldError,
-                                        format!("no world tex mapper for bundle {}", bundle_id),
-                                    ));
-                                } // self.local_tex_map.insert(i, uv);
-                            }
-                            i
-                        }
-                        _ => 0,
-                    },
-                    _ => 0,
-                }
-            }
-            _ => {
-                // On wasm the world (and its tile-texture mapping) lives in the
-                // VM worker; main has no world sender here, which is expected —
-                // the worker supplies the mapping via MapTex. Only a real error
-                // on native.
-                #[cfg(not(target_arch = "wasm32"))]
-                let _ = self.loggy.send((
-                    LogType::WorldError,
-                    format!("err::no world tex mapper for bundle {}", bundle_id),
-                ));
-                0
-            }
+    /// A bundle has a texture at `uv` in the atlas: what its tiles by that name
+    /// wear from now on, those already out included.
+    pub fn index_texture(&mut self, bundle_id: u8, name: &str, uv: Vec4) {
+        let mapper = self.local_mappers.entry(bundle_id).or_default();
+        if mapper.texture(name.to_lowercase(), uv) {
+            self.stale.insert(bundle_id);
         }
     }
 
-    /** We already have an index for a texture we're just providing a string alias */
-    pub fn index_texture_alias(&mut self, bundle_id: u8, name: String, direct: u32) {
-        if let Some(sender) = self.senders.get(&bundle_id) {
-            let (tx, rx) = sync_channel::<TileResponse>(0);
-            match sender.send((TileCommand::MapTex(name.to_lowercase(), direct), tx)) {
-                Ok(_) => {
-                    if let Ok(TileResponse::Mapped(i)) = rx.recv() {
-                        // println!("mapped tex {} to {}", name, i);
-                        match self.local_mappers.get_mut(&bundle_id) {
-                            Some(m) => {
-                                m.tex_map.insert(
-                                    i,
-                                    m.tex_map
-                                        .get(&direct)
-                                        .unwrap_or(&vec4(0., 0., 1., 1.))
-                                        .clone(),
-                                );
-                                m.tex_names.insert(name.to_lowercase(), i);
-                            }
-                            _ => {
-                                let _ = self.loggy.send((
-                                    LogType::WorldError,
-                                    format!("no world tex mapper for bundle {}", bundle_id),
-                                ));
-                            }
-                        }
-
-                        // self.local_tex_map
-                        //     .insert(i, self.local_tex_map.get(&direct).unwrap().clone());
-                    }
-                }
-                _ => {
-                    let _ = self.loggy.send((
-                        LogType::WorldError,
-                        format!("err::no world tex mapper for bundle {}", bundle_id),
-                    ));
-                }
-            }
-        }
-    }
-
-    /** index the model by name within the world, and the world instance generates an index by name to store on it's own thread*/
+    /// The same for a model, which its tiles by that name are.
     pub fn index_model(&mut self, bundle_id: u8, name: &str, model: Rc<Model>) {
-        let (tx, rx) = sync_channel::<TileResponse>(0);
-        if let Some(sender) = self.senders.get(&bundle_id) {
-            if let Ok(_) = sender.send((TileCommand::MapModel(name.to_lowercase()), tx)) {
-                if let Ok(TileResponse::Mapped(i)) = rx.recv() {
-                    // println!("mapped model {} to {}", name, i);
-                    // self.local_model_map.insert(i, model);
-                    match self.local_mappers.get_mut(&bundle_id) {
-                        Some(m) => {
-                            m.model_map.insert(i, model);
-                        }
-                        _ => {
-                            let _ = self.loggy.send((
-                                LogType::WorldError,
-                                format!("no world model mapper for bundle {}", bundle_id),
-                            ));
-                        }
-                    };
-                }
-            }
+        let mapper = self.local_mappers.entry(bundle_id).or_default();
+        if mapper.model(name.to_lowercase(), model) {
+            self.stale.insert(bundle_id);
         }
     }
-    // TODO should we get mapper every time?
-    /** return texture uv coordinates from a given texture numerical index */
-    // pub fn get_tex_from_index(&self, bundle_id: u8, ind: u32) -> Vec4 {
-    //     match self.local_mappers.get(&bundle_id) {
-    //         Some(m) => match m.tex_map.get(&ind) {
-    //             Some(uv) => uv.clone(),
-    //             _ => vec4(1., 1., 0., 0.),
-    //         },
-    //         _ => {
-    //             lg!("err::no world tex mapper for bundle {}", bundle_id);
-    //             vec4(1., 1., 0., 0.)
-    //         }
-    //     }
-    // }
 
-    // TODO should we get mapper every time?
-    // pub fn get_model_from_index(&self, bundle_id: u8, index: u32) -> Option<Rc<Model>> {
-    //     match self.local_mappers.get(&bundle_id) {
-    //         Some(m) => match m.model_map.get(&index) {
-    //             Some(model) => Some(Rc::clone(model)),
-    //             None => None,
-    //         },
-    //         None => None,
-    //     }
-    // }
     pub fn stats(&self) {
         println!("+World====================");
         self.local_mappers.iter().for_each(|(k, v)| {
@@ -1164,7 +955,7 @@ impl World {
             });
         });
         self.senders.iter().for_each(|(_k, v)| {
-            let (tx, rx) = sync_channel::<TileResponse>(0);
+            let (tx, rx) = sync_channel::<TileResponse>(1);
             if let Ok(_r) = v.send((TileCommand::Stats(), tx)) {
                 // we don't have to wait this is just to preserve output order
                 let _ = rx.recv();
@@ -1265,5 +1056,102 @@ mod ray_tests {
     #[test]
     fn no_direction_is_no_cells() {
         assert!(cells_on_ray(dvec3(0., 0., 0.), dvec3(0., 0., 0.), 9).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tile_world_tests {
+    use glam::vec4;
+
+    use super::*;
+
+    fn set(w: &mut TileWorld, name: &str, x: i32) {
+        assert!(w.answer(TileCommand::Set(vec![(name.into(), ivec4(0, x, 0, 0))])).is_none());
+    }
+
+    /// In a stack of its own, as a debug build moves whole chunks through it.
+    fn deep(f: fn()) {
+        let t = std::thread::Builder::new().stack_size(64 << 20).spawn(f);
+        t.unwrap().join().unwrap();
+    }
+
+    /// What the web's natives do inside one script call: write, read back,
+    /// clear, all answered on the spot.
+    #[test]
+    fn a_world_answers_reads_right_after_writes() {
+        deep(|| {
+            let mut w = TileWorld::default();
+            set(&mut w, "Grass", 1);
+            set(&mut w, "grass", 2);
+            set(&mut w, "tree", 3);
+            let get = |w: &mut TileWorld, x| match w.answer(TileCommand::Get(ivec3(x, 0, 0))) {
+                Some(TileResponse::Found(f)) => f.map(|(n, _)| n),
+                _ => panic!("no answer"),
+            };
+            assert_eq!(get(&mut w, 2).as_deref(), Some("grass"));
+            assert_eq!(get(&mut w, 3).as_deref(), Some("tree"));
+            assert_eq!(get(&mut w, 4), None);
+            assert!(matches!(
+                w.answer(TileCommand::Bounds),
+                Some(TileResponse::Bounds(Some((lo, size))))
+                    if lo == ivec3(1, 0, 0) && size == ivec3(3, 1, 1)
+            ));
+            // each name is told once, with the chunk that holds it
+            let c = w.changes().unwrap();
+            assert_eq!(c.names, [("grass".to_string(), 1), ("tree".to_string(), 2)]);
+            assert_eq!((c.chunks.len(), c.dropped), (1, false));
+            assert!(w.changes().is_none());
+
+            // a search stepping over a chunk's edge looks at its first cell
+            set(&mut w, "floor", 32);
+            set(&mut w, "floor", -1);
+            for (from, dir, at) in [(30, 1, 32), (3, -1, -1), (30, 2, 32)] {
+                let step = (ivec3(from, 0, 0), ivec3(dir, 0, 0));
+                assert!(matches!(
+                    w.answer(TileCommand::First(Some("floor".into()), step.0, step.1, 100)),
+                    Some(TileResponse::Location(Some(p))) if p == [at, 0, 0]
+                ));
+            }
+            // a name no tile has is found nowhere
+            assert!(matches!(
+                w.answer(TileCommand::First(Some("lava".into()), IVec3::ZERO, IVec3::X, 100)),
+                Some(TileResponse::Location(None))
+            ));
+            // the box is of cells, whichever chunks they are in, in order
+            match w.answer(TileCommand::Solid(ivec3(-5, 0, 0), ivec3(32, 3, 3))) {
+                Some(TileResponse::Cells(c)) => {
+                    let x: Vec<i32> = c.iter().map(|c| c.x).collect();
+                    assert_eq!(x, [-1, 1, 2, 3, 32]);
+                }
+                _ => panic!("no answer"),
+            }
+            w.changes();
+
+            // cleared, then set again before anyone looked: both are told
+            w.answer(TileCommand::Clear());
+            set(&mut w, "grass", 40);
+            let c = w.changes().unwrap();
+            assert_eq!((c.chunks.len(), c.dropped), (1, true));
+            assert!(c.names.is_empty(), "known names aren't told again");
+            assert_eq!(get(&mut w, 2), None);
+        });
+    }
+
+    /// A name's texture and its tiles can reach main in either order, and only
+    /// what changes how placed tiles look asks for them to be meshed again.
+    #[test]
+    fn names_and_textures_meet_in_either_order() {
+        let (a, b) = (vec4(0., 0., 0.5, 0.5), vec4(0.5, 0., 0.5, 0.5));
+        let mut m = Mapper::default();
+        assert!(!m.texture("grass".into(), a), "no tiles yet");
+        m.number("grass".into(), 1);
+        assert_eq!(m.tex_map[&1], a);
+        assert!(!m.texture("grass".into(), a), "drawn on again, in place");
+        assert!(m.texture("grass".into(), b), "moved in the atlas");
+        assert_eq!(m.tex_map[&1], b);
+        m.number("late".into(), 2);
+        assert!(!m.tex_map.contains_key(&2));
+        assert!(m.texture("late".into(), a), "its tiles were out already");
+        assert_eq!(m.tex_map[&2], a);
     }
 }

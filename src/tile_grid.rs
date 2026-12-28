@@ -4,7 +4,7 @@
 //!
 //! Deliberately **not** a reuse of `Chunk` verbatim, despite that being the
 //! original plan: `Chunk::cells` resolves tile names to a `u32` index via a
-//! `WorldInstance` (name↔index registry that only exists on the world's
+//! `world::Names` (name↔index registry that only exists on the world's
 //! dedicated thread), and `LuaEnt` methods — where this data lives, see
 //! below — have no path to any main-thread/thread-owned state at all (the
 //! same "return-value wall" that made `ent:hit()` a top-level function
@@ -173,6 +173,28 @@ impl TileGrid {
         }
     }
 
+    /// Everything here has been passed on (the web worker, to main).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn settle(&mut self) {
+        self.dirty = false;
+        for c in self.chunks.values_mut() {
+            c.dirty = false;
+        }
+    }
+
+    /// This grid takes `old`'s place: what `old` still had to mesh, this has.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn take_over(&mut self, old: &TileGrid) {
+        self.dirty |= old.dirty;
+        for (key, c) in &old.chunks {
+            if c.dirty {
+                if let Some(mine) = self.chunks.get_mut(key) {
+                    mine.dirty = true;
+                }
+            }
+        }
+    }
+
     /// Mirrors `dtile()`'s no-args "clear everything" behavior.
     pub fn clear(&mut self) {
         if !self.chunks.is_empty() {
@@ -195,6 +217,20 @@ mod tests {
         assert!(g.is_tile(1, 2, 3));
         assert_eq!(g.get_tile(1, 2, 3), Some(("cube".to_string(), 2)));
         assert!(!g.is_tile(1, 2, 4), "neighbor must stay empty");
+    }
+
+    /// The web: an entity sent twice before main draws. The second copy, with
+    /// nothing new in its tiles, must not lose the first one's.
+    #[test]
+    fn a_newer_copy_keeps_what_the_older_had_to_mesh() {
+        let mut vm = TileGrid::new();
+        vm.set_tile("deck".to_string(), 0, 0, 0, 0);
+        let first = vm.clone();
+        vm.settle();
+        assert!(!vm.dirty && vm.chunks.values().all(|c| !c.dirty));
+        let mut second = vm.clone();
+        second.take_over(&first);
+        assert!(second.dirty && second.chunks.values().all(|c| c.dirty));
     }
 
     #[test]

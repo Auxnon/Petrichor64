@@ -258,38 +258,62 @@ studio and player builds under any path (`just web-site <dir>`). `chor new
 <dir>` is `new` from the command line, which the site uses as its template.
 See PLAN.md, "The web studio".
 
-## Natives that wait on main, in the web worker (`src/ask.rs`)
+## What a native's command becomes on the web (`src/ask.rs`)
 
-A native that needs main's answer sends a `MainCommmand` with a reply
-`SyncSender` and blocks on the receiver. In the web worker the natives send
-through `command::Pitcher` (`ask::Pitcher` on wasm, the plain `Sender`
-natively): a command listed in `ask.rs`'s `asks!` is `split` into an `Ask`
-(the command without its sender), posted after everything the VM sent before
-it (`worker.rs`, `Outbox`, `ask_main`), and the worker blocks in
-`Atomics.wait` on a SharedArrayBuffer. Main `build`s the command again with
-its own sender, sends it through `Core::update` like any other
-(`VmToHost::Ask`, `Core::web_ask`), and after the tick writes the answer into
-the buffer (`WorkerHandle::answer`); no loop is posted to a waiting worker.
-So the natives and main's handlers are the native ones.
+Natively a `MainCommmand` goes down a channel, and one that needs main's answer
+carries a reply `SyncSender` its native blocks on. In the web worker
+`command::Pitcher` is `ask::Pitcher`, whose `send` turns the command into what
+it is there with `ask::cross`. That is one match over every command with no
+`_`, so a new one doesn't compile until it's listed as one of:
 
-- A new command with a reply sender goes in `asks!`, its reply type needs
-  serde (a `&'static str` field takes `#[serde(with = "crate::ask::stat")]`),
-  and its reply channel needs room for one (`sync_channel(1)`): the worker
-  hands the answer over before the native reads it, on one thread.
-- Only the `wasm-ultra` build makes the buffer (`web_worker.rs`), and only on
-  a cross-origin isolated page (COOP/COEP). The drop-in `wasm` build must run
-  from a CDN with no isolation headers, so it never shares memory: there every
-  ask reads nil, as these natives always did on the web. Making the drop-in
-  tier answer needs another transport (see PLAN.md, "The tools on the web").
-- Commands main acts on without answering, that have no `VmToHost` of their
-  own (`app.close`, `app.pause`, the doze and close answers...), go as
-  `ask::Tell` (`tells!`).
-- A native must never wait on a reply the worker itself gives later: the
-  worker's world reads its line only after the Lua call (that's why `mod`
-  doesn't wait for `MapModel` on wasm).
-- Left out, as they can't cross: `GetImg` (the worker has `texture::Mirror`),
-  `SetImg`, `HitPair` (userdata), `AppWorld` (a channel), `Make` (sent as
-  `VmToHost::Make`), `GlbWrite`, the mic.
+- `asks`: main answers it. It is posted as an `Ask` (the command without its
+  sender) after everything the VM sent before it (`worker.rs`, `Outbox`,
+  `ask_main`), and the worker blocks in `Atomics.wait` on a SharedArrayBuffer.
+  Main `build`s the command again with its own sender, sends it through
+  `Core::update` like any other (`Core::web_ask`), and after the tick writes the
+  answer into the buffer (`WorkerHandle::answer`); no loop is posted to a
+  waiting worker. The reply type needs serde (a `&'static str` field takes
+  `#[serde(with = "crate::ask::stat")]`), and the reply channel room for one
+  (`sync_channel(1)`), as the answer is in it before the native reads.
+- `tells`: main acts on it and doesn't answer (`app.close`, `app.pause`...).
+- `posts`: it has a `VmToHost` of its own.
+- `never`: it means nothing there, with the reason beside it.
+
+A reply sender is dropped inside `send` unless it was answered, so a native's
+`recv` always returns there and can't hang the worker. Keep that: don't queue
+a `MainCommmand` in the worker to look at later.
+
+Only the `wasm-ultra` build makes the buffer (`web_worker.rs`), and only on a
+cross-origin isolated page (COOP/COEP). The drop-in `wasm` build must run from
+a CDN with no isolation headers, so there every ask reads nil. So before making
+something an ask, see whether the Lua thread can know it by itself: what it
+needs can be shared through the `Rig`, as skeletons, chunks, saves, textures
+and model boxes are. Then it works in both builds and waits on nothing.
+
+## Tiles and names (`TileWorld`, `Mapper` in `world.rs`)
+
+A bundle's tiles are a `TileWorld`: on a thread of its own natively, in the VM's
+worker on the web (`WorldSender`, whose `send` answers on the spot there). The
+same `TileWorld::answer` serves both; add a `TileCommand` there once. Its reply
+channels need room for one.
+
+Only the tile world hands out numbers, one a name, when a tile is first set by
+it (`Names`). It doesn't know whether the name is a texture or a model, and
+nothing tells it: main hears the names with the chunks that use them
+(`TileChanges`: `WorldSync` on both platforms) and looks them up when it meshes
+(`Mapper`), so tiles, textures and models may arrive in any order. A name that
+gets its texture or model after its tiles marks the bundle `stale`, and
+`refresh_stale` meshes it again once that frame. A model built again doesn't,
+as a tool may do that every frame.
+
+## Collisions (`hit.rs`, `collide.rs`)
+
+`hit.all/cell/grid/pair` run on the Lua thread on every platform: over the
+entities the VM made (`hit::Ents`), its tile world, and `hit::Boxes` in the
+`Rig`, the models' sizes by name. `mod` puts its box in from the Lua thread;
+`ModelManager` puts in those it loads from files, and the web posts them on
+(`HostToVm::Boxes`). Anything else on main that builds a model an entity can
+wear must call `boxes.set` too, or it collides as a sprite.
 
 ## The tools on the web (`web_vm.rs`, `file_util::web`)
 
@@ -381,8 +405,7 @@ posts them to the worker (`HostToVm::Chunks`).
 `Request::Stow`, by `Policy::saves` (`host::SaveTo`). Not done: the web keeps
 nothing between sessions (the plan is IndexedDB read before `Main` and posted
 to the worker like chunks, written on `VmToHost` from the worker's `Stow`),
-and `chnk(x, y, z, w, h, d)` errors there, as the worker can't read tiles back
-mid-script.
+and `app.chnk` can't reach the app's tiles there, which are another worker's.
 
 `tile` is also the reader and the eraser (`gtile`, `istile` and `dtile` are
 gone): a number first reads a cell, `nil` with a size clears a box

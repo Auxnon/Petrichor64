@@ -42,6 +42,8 @@ pub struct WebVm {
     ask: Option<crate::ask::Poll>,
     /// Skeletons already sent (`Rig::take_new`).
     skeletons_sent: usize,
+    /// Model boxes already sent (`hit::Boxes::since`).
+    boxes_sent: u64,
     gui_size: [u32; 2],
 }
 
@@ -61,6 +63,7 @@ impl Core {
                     inited: false,
                     ask: None,
                     skeletons_sent: 0,
+                    boxes_sent: 0,
                     gui_size: [0, 0],
                 });
             }
@@ -123,6 +126,10 @@ impl Core {
                 .collect();
             w.post(&HostToVm::Textures(textures));
             vm.inited = true;
+        }
+        let boxes = self.model_manager.rig.boxes.since(&mut vm.boxes_sent);
+        if !boxes.is_empty() {
+            w.post(&HostToVm::Boxes(boxes));
         }
         let size = self.gui.size();
         if size != vm.gui_size && size[0] > 0 && size[1] > 0 {

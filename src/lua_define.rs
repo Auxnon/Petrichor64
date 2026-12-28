@@ -12,7 +12,6 @@ use crate::{
     pad::Pad,
     pool::{LocalPool, SharedPool},
     types::{ControlState, Script},
-    world::{TileCommand, TileResponse},
 };
 use gilrs::Gilrs;
 #[cfg(feature = "headed")]
@@ -239,7 +238,7 @@ impl<'lt> LuaCore {
         bundle_id: u8,
         shared: SharedPool,
         resources: BundleResources,
-        world_sender: Sender<(TileCommand, SyncSender<TileResponse>)>,
+        world_sender: crate::world::WorldSender,
         pitcher: Sender<MainPacket>,
         loggy: Sender<(LogType, String)>,
         #[cfg(feature = "audio")] singer: SoundSender,
@@ -312,7 +311,8 @@ impl<'lt> LuaCore {
         //     });
         // });
 
-        let thread_join = thread::spawn(move || -> Result<(), String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return thread::spawn(move || -> Result<(), String> {
             // let receiver = receiver;
             let thread_closure = || -> Result<(), P64Error> {
                 // let reciever = receiver;
@@ -389,7 +389,7 @@ impl<'lt> LuaCore {
 
                     let pads = Rc::new(RefCell::new(Pad::new()));
 
-                    let async_sender = crate::command::Pitcher::from(pitcher.clone());
+                    let async_sender = pitcher.clone();
 
                     let main_rast = LuaImg::new(
                         bundle_id,
@@ -424,7 +424,7 @@ impl<'lt> LuaCore {
                         privileged,
                         &policy,
                         host_inbox.clone(),
-                        crate::command::Pitcher::from(pitcher.clone()),
+                        pitcher.clone(),
                         world_sender.clone(),
                         Rc::clone(&gui_handle),
                         #[cfg(feature = "audio")]
@@ -545,12 +545,6 @@ impl<'lt> LuaCore {
             res
         });
 
-        #[cfg(not(target_arch = "wasm32"))]
-        return thread_join;
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = thread_join;
-        }
     }
 
     pub fn func(&self, func: &str) -> Result<LuaResponse, P64Error> {
