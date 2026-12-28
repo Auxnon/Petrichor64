@@ -262,7 +262,7 @@ impl<'core> Core {
         let mut loggy = crate::log::Loggy::new();
         // the target's own size: a hosted instance hears of no resize before
         // its first frame
-        let gui_scaled = Gfx::compute_gui_size(&global.gui_params, gfx.size, gfx.scale, gfx.cell());
+        let gui_scaled = Gfx::compute_gui_size(&global.gui_params, gfx.size, gfx.scale, gfx.cell(), gfx.max_side());
         println!("gui_scaled: {:?}", gui_scaled);
         let mut gui = Gui::new(&gfx, gui_pipeline, sky_pipeline, gui_scaled, &mut loggy);
 

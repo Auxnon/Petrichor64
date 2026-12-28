@@ -1007,8 +1007,23 @@ impl<'w> Gfx<'w> {
         )
     }
     /// The gui raster's size for a window of `new_size` physical pixels at
-    /// `scale` physical pixels a logical one.
+    /// `scale` physical pixels a logical one, no side over `max` (the largest
+    /// texture the device holds).
     pub fn compute_gui_size(
+        gui_params: &GuiParams,
+        new_size: PhysicalSize<u32>,
+        scale: f64,
+        cell: u32,
+        max: u32,
+    ) -> (u32, u32) {
+        let (w, h) = Self::uncapped_gui_size(gui_params, new_size, scale, cell);
+        // The gui keeps the window's shape at a least size, so a sliver of a
+        // window (640x1, a pane sliding shut) asks for a raster no gpu holds,
+        // or one with no height. It's squashed there, where nothing shows.
+        (w.clamp(1, max), h.clamp(1, max))
+    }
+
+    fn uncapped_gui_size(
         gui_params: &GuiParams,
         new_size: PhysicalSize<u32>,
         scale: f64,
@@ -1050,6 +1065,11 @@ impl<'w> Gfx<'w> {
         } else {
             1
         }
+    }
+
+    /// The largest texture side the device holds.
+    pub fn max_side(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
     }
 
     /// `cell_px` as things stand.
@@ -1264,7 +1284,7 @@ impl<'w> Gfx<'w> {
             }
         }
         self.rebuild_scene_targets();
-        Self::compute_gui_size(gui_params, new_size, self.scale, self.cell())
+        Self::compute_gui_size(gui_params, new_size, self.scale, self.cell(), self.max_side())
     }
 
     /// The scene's resolution for a `crt_resolution` and a window size:
@@ -1621,7 +1641,7 @@ mod tests {
     fn a_crisp_gui_pixel_is_a_whole_number_of_window_pixels() {
         let mut p = GuiParams::new();
         p.crisp = false;
-        let size = |p: &GuiParams, w, h| Gfx::compute_gui_size(p, PhysicalSize::new(w, h), 1., 1);
+        let size = |p: &GuiParams, w, h| Gfx::compute_gui_size(p, PhysicalSize::new(w, h), 1., 1, 8192);
         // stretched: 1244 / 390 is 3.19 pixels, some 3 wide and some 4
         assert_eq!(size(&p, 1244, 764), (390, 240));
         p.crisp = true;
@@ -1638,6 +1658,22 @@ mod tests {
         // with gui_px it's the finer gui that is evened out
         p.px = 2.;
         assert_eq!(size(&p, 1244, 764), (622, 382));
+    }
+
+    #[test]
+    fn a_sliver_of_a_window_gets_a_gui_the_gpu_can_hold() {
+        use crate::global::GuiStyle;
+        for style in [|| GuiStyle::Aspect, || GuiStyle::Width, || GuiStyle::Height] {
+            for crisp in [false, true] {
+                for (w, h) in [(640, 1), (1, 640), (1, 1), (8192, 1), (1, 8192)] {
+                    let mut p = GuiParams::new();
+                    p.style = style();
+                    p.crisp = crisp;
+                    let g = Gfx::compute_gui_size(&p, PhysicalSize::new(w, h), 1., 1, 2048);
+                    assert!((1..=2048).contains(&g.0) && (1..=2048).contains(&g.1), "{w}x{h}: {g:?}");
+                }
+            }
+        }
     }
 
     #[test]
