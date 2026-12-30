@@ -39,11 +39,13 @@ end
 
 It is Lua, turned into a shader when `lens` is called. Inside it:
 
-- **Works:** numbers, true and false, `vec2`, `vec3`, `vec4` and their methods, locals, `if`, `and`/`or`, `while`, `for i = a, b, step`, `break`, `return`, and global Lua functions of your own. `now()`, `rnd()`, `sin`, `cos`, `abs`, `flr`, `ceil`, `rou`, `sqrt`, `pow`, `atan2`, and most of `math`
-- **Outside numbers:** globals and locals it reads (numbers, vectors, true or false, up to 64) keep up as they change. Only the lens itself can't change them
-- **Doesn't work:** tables, strings, `repeat`, `for k, v in`, functions made inside it or kept in locals, a function calling itself. `lens` stops with an error that says which
+- **Works:** numbers, true and false, `vec2`, `vec3`, `vec4`, `quat` and their methods, locals, `if`, `and`/`or`, `while`, `repeat`, `for i = a, b, step`, `break`, `continue`, `return`, and Lua functions of your own: global, local, or in a table. `now()`, `rnd()`, `sin`, `cos`, `abs`, `flr`, `ceil`, `rou`, `sqrt`, `pow`, `atan2`, and most of `math`
+- **Outside numbers:** globals, locals and table fields it reads (numbers, vectors, quats, true or false, up to 64) keep up as they change. Only the lens itself can't change them
+- **Doesn't work:** making or changing tables, strings, `for k, v in`, a function calling itself, a value that may be nil. `lens` stops with an error that says which, and on what line
 
-Every loop stops after 256 turns, as one that never ends would freeze the screen.
+Numbers are 32 bit on the gpu: whole numbers are exact up to 16 million.
+
+Every loop stops after 256 turns, as one that never ends would freeze the screen. A `for` that plainly needs more, as `for i = 1, 300`, is an error.
 
 Both sides of an `and`/`or` are worked out for every pixel. To skip the work, use `if`.
 

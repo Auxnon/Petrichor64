@@ -2358,3 +2358,73 @@ fn a_lens_is_seen_through() {
     assert_eq!(look(&mut inst), (green, green));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Every lens of `debug/lens` is one the gpu takes, with the engine's own
+/// names in it (`sin`, `now`, `pi`).
+#[test]
+fn the_debug_lenses_compile() {
+    // it places tiles: see `tile_regions`
+    std::thread::Builder::new()
+        .stack_size(32 << 20)
+        .spawn(the_debug_lenses_compile_body)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn the_debug_lenses_compile_body() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter: skipping the debug lens test");
+        return;
+    };
+    let from = concat!(env!("CARGO_MANIFEST_DIR"), "/debug/lens/scripts");
+    let main = std::fs::read_to_string(format!("{from}/main.lua")).unwrap();
+    let dir = cart_dir_with("debug-lens", &main);
+    std::fs::copy(format!("{from}/kit.lua"), dir.join("scripts/kit.lua")).unwrap();
+    std::fs::write(
+        dir.join("scripts/zz.lua"),
+        "function probe()
+            for _, n in ipairs({ 'wave', 'blur', 'edge', 'dots', 'tube', 'cube' }) do
+                local ok, e = pcall(wear, n)
+                if not ok then host.send(n .. ': ' .. tostring(e)) end
+            end
+            host.send('probed')
+        end",
+    )
+    .unwrap();
+    let start = Instant::now();
+    let mut inst = Instance::new(
+        &gpu,
+        Options {
+            saves: vec![],
+            cart: Cart::Path(dir.clone()),
+            size: (320, 240),
+            scale: 1.0,
+            policy: Policy {
+                audio: false,
+                ..Policy::open()
+            },
+        },
+    )
+    .unwrap();
+    let (mut heard, mut called) = (Vec::new(), Vec::new());
+    for _ in 0..30 {
+        if inst.frame(start.elapsed()) {
+            inst.render();
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert!(inst.call("probe", []));
+    run_calls(&mut inst, &mut heard, &mut called, start, "probe", |h, _| {
+        has(h, "probed")
+    });
+    assert_eq!(heard, ["probed"]);
+    // and the last one draws
+    for _ in 0..30 {
+        if inst.frame(start.elapsed()) {
+            inst.render();
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

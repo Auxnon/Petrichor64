@@ -229,15 +229,17 @@ together.
 
 ## Shaders in Lua (`lens`, `src/lens.rs`)
 
-`lens(f)` translates a Lua function to WGSL on the Lua thread. silt has no
-syntax tree, only bytecode, so `build` walks that with a stack of WGSL
-expressions; silt's `snippets` feature gives the bytecode (`Snippet`). Its
-`OpCode` is private, so `op_of` reads each instruction's `Debug` form: a silt
-update that renames one makes it `Op::Other`, an error at `lens()`, and
-`the_gpu_says_what_lua_says` (every case run in the VM and on the gpu, and
-compared) is what will notice. Add a case there with any new instruction or
-function. Numbers from outside are uniforms (`Src`), read after each `loop()` by
-`tick`; a swapped script is translated again there too. Only text and numbers
+`lens(f)` compiles a Lua function to WGSL on the Lua thread, and silt does it
+(`silt_lua::wgsl`, its `wgsl` feature): don't translate bytecode here. The
+engine's side is `OPTIONS` (what a lens is handed, and each engine function it
+may call, by Lua name and argument types) and `HEAD`/`FOOT`, the module around
+silt's functions. A new function for lenses is a line in `OPTIONS` and a WGSL
+function in `HEAD`; an engine name that is a `math` function is an `alias`.
+`the_gpu_says_what_lua_says` runs every case in the VM and on the gpu and
+compares; `the_debug_lenses_compile` (tests/host.rs) has the engine's own
+globals. Numbers from outside are inputs (`Shader::read`), read after each
+`loop()` by `tick`, which compiles again when `read` says the shader no longer
+fits, or a script was swapped. Only text and numbers
 reach main (`LensLook`, `VmToHost::Lens` on the web), kept in
 `ScreenBinds::lens`, which every load resets; `Gfx::fit_lens` builds the
 pipeline from it each frame it differs. The post pass then draws into
